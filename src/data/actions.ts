@@ -1,7 +1,8 @@
-import type { CaseEvent, ClaimCase, Decision, StageKey } from "./types";
+import type { BridgeDoc, CaseEvent, ChecklistItem, ClaimCase, Decision, DocKind, StageKey } from "./types";
 import { STAGE_BALL } from "./queues";
 import { payerById } from "./refdata";
-import { readinessOf } from "./checklist";
+import { DOC_KIND_LABEL, KIND_HINTS, docKindOf, itemDone, itemForKind, keyOf, kindOfLabel, labelForKind, readinessOf } from "./checklist";
+import { docFor } from "./documents";
 import { getSettings } from "./settings";
 import { ageDays, currencyOf, fmtMoney } from "../lib/format";
 
@@ -98,6 +99,8 @@ export function blockedReason(c: ClaimCase, a: ActionDef): string | null {
 
 /* ---------- Applying an action ---------- */
 
+type ClinicAskKind = DocKind;
+
 const num = (s?: string) => Number((s ?? "").replace(/,/g, "")) || 0;
 
 /** Deadline for a stage. Hours come from Settings; with the payer it is the payer's usual turnaround. */
@@ -118,10 +121,10 @@ function moveTo(c: ClaimCase, stage: StageKey, now: number, dueAt?: number | nul
 
 /** The pre-submission stage a case belongs in, given what is still missing. */
 function settleStage(c: ClaimCase): StageKey {
-  const done = (label: string) => c.checklist.find((i) => i.label === label)?.done;
-  if (!done("Eligibility verified")) return "to_verify";
-  if (!done("Pre-auth number")) return "preauth";
-  if (c.checklist.some((i) => !i.done)) return "waiting_clinic";
+  // An item the case's profile does not have (e.g. pre-auth on a reimbursement claim) counts as done.
+  if (!itemDone(c.checklist, "elig")) return "to_verify";
+  if (!itemDone(c.checklist, "preauth")) return "preauth";
+  if (c.checklist.some((i) => !i.done && !i.optional && !i.generated)) return "waiting_clinic";
   return "ready_to_submit";
 }
 
@@ -133,8 +136,8 @@ export function applyAction(c0: ClaimCase, key: ActionKey, p: Payload, now: numb
   const m = (n: number) => fmtMoney(n, currencyOf(c));
   const log = (kind: CaseEvent["kind"], text: string, payerComm = false, who = actor) =>
     c.events.push({ id: `${c.id}-${now}-${seq++}`, at: now, actor: who, kind, text, payerComm });
-  const tick = (label: string) => {
-    const item = c.checklist.find((i) => i.label === label);
+  const tick = (key: string) => {
+    const item = c.checklist.find((i) => keyOf(i) === key);
     if (item) item.done = true;
   };
 
@@ -150,7 +153,7 @@ export function applyAction(c0: ClaimCase, key: ActionKey, p: Payload, now: numb
     case "verify": {
       const notes = p.notes ? `: ${p.notes}` : "";
       if (p.result === "eligible") {
-        tick("Eligibility verified");
+        tick("elig");
         log("team", `Eligibility verified with ${payer.name}${notes}`);
         c = moveTo({ ...c, note: undefined }, settleStage(c), now);
       } else if (p.result === "not_covered") {
@@ -163,7 +166,7 @@ export function applyAction(c0: ClaimCase, key: ActionKey, p: Payload, now: numb
       break;
     }
     case "preauth": {
-      tick("Pre-auth number");
+      tick("preauth");
       const approved = num(p.approved) || c.amount;
       c.preauth = { ref: p.ref, approved };
       log("team", `Pre-auth requested from ${payer.name}`, true);
@@ -175,25 +178,18 @@ export function applyAction(c0: ClaimCase, key: ActionKey, p: Payload, now: numb
       const resume = c.stage === "payer_query" ? "payer_query" : c.stage === "waiting_clinic" ? c.resumeStage : undefined;
       const hours = num(p.hours) || 48;
       log("team", `${c.stage === "waiting_clinic" ? "Reminder sent to clinic" : "Asked clinic"} (${p.template}): ${p.message}`);
-      if (!c.asks?.some((x) => !x.resolved)) c.asks = [...(c.asks ?? []), { id: `${c.id}-ask-${now}-${seq++}`, title: p.template || "Request from claims team", detail: p.message, at: now }];
+      const docKind = p.docKind ? (p.docKind as ClinicAskKind) : p.item ? kindOfLabel(p.item) : undefined;
+      if (!c.asks?.some((x) => !x.resolved)) c.asks = [...(c.asks ?? []), { id: `${c.id}-ask-${now}-${seq++}`, title: p.template || "Request from claims team", detail: p.message, at: now, ...(docKind ? { docKind } : {}) }];
       c = moveTo({ ...c, note: p.message, resumeStage: resume }, "waiting_clinic", now, now + hours * HOUR);
       break;
     }
     case "simulate_clinic": {
       // Also used when the clinic answers in MA: p.requestId and p.file say what they sent.
-      const KEYS: Record<string, string> = {
-        "Insurance card photo": "card",
-        "Signed clinical note": "note",
-        "Itemized bill": "bill",
-        "Discharge summary": "discharge",
-        "Investigation reports": "report",
-        "KYC copy": "kyc",
-        "Diagnosis & procedure codes": "diagnos",
-      };
+      const hintsOf = (i: ChecklistItem) => (keyOf(i) === "codes" ? ["diagnos", "codes", "icd"] : KIND_HINTS[docKindOf(i) ?? "other"]);
       const ask = c.asks?.find((x) => x.id === p.requestId);
       const hint = `${p.file ?? ""} ${ask?.title ?? ""} ${ask?.detail ?? ""}`.toLowerCase();
-      const pending = c.checklist.filter((i) => !i.done && i.label !== "Eligibility verified" && i.label !== "Pre-auth number");
-      let targets = p.requestId || p.file ? pending.filter((i) => KEYS[i.label] && hint.includes(KEYS[i.label])) : pending;
+      const pending = c.checklist.filter((i) => !i.done && !i.optional && !i.generated && keyOf(i) !== "elig" && keyOf(i) !== "preauth");
+      let targets = p.requestId || p.file ? pending.filter((i) => hintsOf(i).some((h) => hint.includes(h))) : pending;
       if (targets.length === 0) targets = pending;
       targets.forEach((i) => (i.done = true));
       const got = targets.map((i) => i.label);
@@ -206,9 +202,10 @@ export function applyAction(c0: ClaimCase, key: ActionKey, p: Payload, now: numb
       break;
     }
     case "build_pack": {
-      const docs = c.checklist.filter((i) => i.kind === "doc" && i.done).length;
+      const done = c.checklist.filter((i) => i.kind === "doc" && i.done);
+      const files = done.map((i) => docFor(c, i)?.name).filter(Boolean);
       c.packBuilt = true;
-      log("team", `Claim pack built for ${payer.name} (${docs} documents)`);
+      log("team", `Claim pack built for ${payer.name} (${done.length} documents${files.length ? `: ${files.join(", ")}` : ""})`);
       break;
     }
     case "submit": {
@@ -278,5 +275,35 @@ export function applyAction(c0: ClaimCase, key: ActionKey, p: Payload, now: numb
   }
 
   c.readiness = readinessOf(c.checklist);
+  return c;
+}
+
+/**
+ * A document arrived from the clinic (already added to the case). Resolves the ask it answers:
+ * the one named by requestId, else an open ask for that kind of document. When nothing is left open
+ * and the case was waiting on the clinic, it goes back to where it belongs.
+ */
+export function resolveAskForDoc(c0: ClaimCase, doc: BridgeDoc, requestId: string | undefined, text: string | undefined, now: number): ClaimCase {
+  const open = (c0.asks ?? []).filter((x) => !x.resolved);
+  const hit = requestId ? open.find((x) => x.id === requestId) : open.find((x) => x.docKind === doc.kind);
+  if (!hit) return c0;
+  const c: ClaimCase = { ...c0, asks: (c0.asks ?? []).map((x) => (x.id === hit.id ? { ...x, resolved: true, response: text ? `${doc.name}: ${text}` : doc.name } : x)) };
+  if (c.asks!.some((x) => !x.resolved) || c.stage !== "waiting_clinic") return { ...c, readiness: readinessOf(c.checklist) };
+  const back = c.resumeStage;
+  return { ...moveTo({ ...c, note: undefined, resumeStage: undefined }, back ?? settleStage(c), now), readiness: readinessOf(c.checklist) };
+}
+
+/** The team removed a document (illegible, wrong file). Re-opens its checklist item unless another file covers it. */
+export function removeDoc(c0: ClaimCase, docId: string, reason: string, actor: string, now: number): ClaimCase {
+  const doc = c0.documents.find((d) => d.id === docId);
+  if (!doc) return c0;
+  const documents = c0.documents.filter((d) => d.id !== docId);
+  const target = itemForKind(c0.checklist, doc.kind);
+  const label = labelForKind(c0, doc.kind);
+  const stillCovered = documents.some((d) => d.kind === doc.kind || (target && itemForKind(c0.checklist, d.kind) === target));
+  const checklist = c0.checklist.map((i) => (i === target && !stillCovered ? { ...i, done: false } : { ...i }));
+  const ev: CaseEvent = { id: `${c0.id}-${now}-rm${seq++}`, at: now, actor, kind: "team", text: `Removed ${doc.name} (${DOC_KIND_LABEL[doc.kind]}): ${reason}` };
+  let c: ClaimCase = { ...c0, documents, removedDocs: [...(c0.removedDocs ?? []), docId], checklist, readiness: readinessOf(checklist), events: [...c0.events, ev], packBuilt: c0.stage === "ready_to_submit" ? false : c0.packBuilt };
+  if (c.stage === "ready_to_submit" && !stillCovered && target && !target.optional) c = { ...moveTo(c, "waiting_clinic", now), note: `${label} needs to be sent again`, resumeStage: undefined };
   return c;
 }

@@ -6,7 +6,8 @@ import { canEditPayers } from "../data/permissions";
 import { useCases } from "../data/store";
 import { PAYERS } from "../data/refdata";
 import { PLAYBOOKS } from "../data/playbooks";
-import { STANDARD_CHECKLIST } from "../data/checklist";
+import { PROFILE_NAME, checklistFor } from "../data/checklist";
+import { payerNeedsPriorAuth } from "../data/playbooks";
 import { Avatar, Button, Chip, CountUp, Modal, PageHeader, Reveal, Segmented, Tile, toast, useLocalState } from "../components/ui";
 
 type Kind = "All" | "Insurer" | "TPA";
@@ -144,9 +145,21 @@ export default function Payers() {
               <section>
                 <h3 className="mb-1.5 text-sm font-semibold">Required documents</h3>
                 <ul className="grid gap-1.5 text-sm sm:grid-cols-2">
-                  {STANDARD_CHECKLIST.filter((i) => i.kind === "doc").map((i) => (
-                    <li key={i.label} className="flex items-center gap-2"><FileCheck2 className="h-4 w-4 text-emerald-600" />{i.label}</li>
-                  ))}
+                  {(p.country === "India"
+                    ? (["Cashless", "Reimbursement"] as const).map((t) => ({ name: PROFILE_NAME[t === "Cashless" ? "india_cashless" : "india_reimbursement"], items: checklistFor({ country: "India", claimType: t, service: "surgery" }) }))
+                    : [{ name: PROFILE_NAME.us, items: checklistFor({ country: "US", service: "", payerPriorAuth: payerNeedsPriorAuth(p.id) }) }]
+                  ).flatMap((g) => [
+                    <li key={g.name} className="col-span-full mt-1 text-xs font-medium text-[var(--muted-foreground)]">{g.name}</li>,
+                    ...g.items
+                      .filter((i) => i.kind === "doc" || i.key === "preauth")
+                      .map((i) => (
+                        <li key={g.name + i.label} className="flex items-center gap-2">
+                          <FileCheck2 className="h-4 w-4 text-emerald-600" />
+                          {i.label}
+                          {i.optional && <span className="text-xs text-[var(--muted-foreground)]">(optional)</span>}
+                        </li>
+                      )),
+                  ])}
                   {pb.extraDocs.map((d) => (
                     <li key={d} className="flex items-center gap-2 text-[var(--primary)]">
                       <FileCheck2 className="h-4 w-4" />{d} <span className="text-xs text-[var(--muted-foreground)]">(payer specific)</span>

@@ -3,6 +3,8 @@ import { Zap } from "lucide-react";
 import type { ClaimCase } from "../data/types";
 import { actionDef, type ActionKey, type Payload } from "../data/actions";
 import { clinicById, payerById } from "../data/refdata";
+import { docFor } from "../data/documents";
+import { itemDone, keyOf, profileOf } from "../data/checklist";
 import { currencyOf, fmtMoney } from "../lib/format";
 import { getSettings, renderTemplate } from "../data/settings";
 import { Button, Modal, Segmented } from "./ui";
@@ -31,8 +33,17 @@ function defaultMessage(template: string, item: string, c: ClaimCase): string {
   });
 }
 
-function initial(action: ActionKey, c: ClaimCase): Record<string, string> {
-  const firstMissing = c.readiness.missing[0] ?? "";
+/** What the team can ask the clinic about, from this case's own checklist: what is still missing (documents first), then optional documents. */
+function askOptions(c: ClaimCase, extra?: string): string[] {
+  const open = c.checklist.filter((i) => !i.done && !i.generated && keyOf(i) !== "elig" && keyOf(i) !== "preauth");
+  const req = open.filter((i) => !i.optional).sort((a, b) => Number(b.kind === "doc") - Number(a.kind === "doc"));
+  const opt = open.filter((i) => i.optional);
+  const labels = [...req, ...opt].map((i) => i.label);
+  return extra && !labels.includes(extra) ? [extra, ...labels] : labels;
+}
+
+function initial(action: ActionKey, c: ClaimCase, preset?: Record<string, string>): Record<string, string> {
+  const firstMissing = preset?.item ?? askOptions(c)[0] ?? "";
   switch (action) {
     case "verify":
       return { result: "eligible", notes: "" };
@@ -40,7 +51,7 @@ function initial(action: ActionKey, c: ClaimCase): Record<string, string> {
       return { ref: "", approved: String(c.amount) };
     case "ask_clinic": {
       const first = Object.keys(getSettings().templates)[0] ?? "";
-      return { template: first, item: firstMissing, message: defaultMessage(first, firstMissing, c), hours: "48" };
+      return { template: first, item: firstMissing, message: preset?.message ?? defaultMessage(first, firstMissing, c), hours: "48" };
     }
     case "submit":
       return { channel: "Portal", ref: "", ack: "yes" };
@@ -98,8 +109,7 @@ export function actionToast(c: ClaimCase, key: ActionKey, p: Payload, now = Date
   const ok = (text: string) => ({ text, kind: "ok" as const });
   switch (key) {
     case "accept": {
-      const done = (l: string) => c.checklist.find((i) => i.label === l)?.done;
-      const next = !done("Eligibility verified") ? "To verify" : !done("Pre-auth number") ? "Pre-auth" : c.checklist.some((i) => !i.done) ? "Waiting on clinic" : "Ready to submit";
+      const next = !itemDone(c.checklist, "elig") ? "To verify" : !itemDone(c.checklist, "preauth") ? "Pre-auth" : c.checklist.some((i) => !i.done && !i.optional && !i.generated) ? "Waiting on clinic" : "Ready to submit";
       return ok(`File accepted for ${c.patient}. Moved to ${next}`);
     }
     case "verify":
@@ -139,8 +149,11 @@ export default function ActionDialog({
   action,
   onClose,
   onConfirm,
+  preset,
 }: {
   c: ClaimCase;
+  /** Starting values for the form, e.g. the checklist item an "Ask clinic" button was pressed for. */
+  preset?: Record<string, string>;
   /** Null closes the dialog (it animates out). Mount with a fresh `key` each time it opens so the form resets. */
   action: ActionKey | null;
   onClose: () => void;
@@ -150,12 +163,12 @@ export default function ActionDialog({
   const def = actionDef(shown);
   const payer = payerById(c.payerId);
   const cur = currencyOf(c);
-  const [v, setV] = useState<Record<string, string>>(() => initial(shown, c));
+  const [v, setV] = useState<Record<string, string>>(() => initial(shown, c, preset));
   const [owesTouched, setOwesTouched] = useState(false);
   const set = (k: string, val: string) => setV((s) => ({ ...s, [k]: val }));
 
   // Keep the pre-written clinic message in step with the template and item until it is edited by hand.
-  const [edited, setEdited] = useState(false);
+  const [edited, setEdited] = useState(!!preset?.message);
   useEffect(() => {
     if (shown === "ask_clinic" && !edited) set("message", defaultMessage(v.template, v.item, c));
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -256,7 +269,7 @@ export default function ActionDialog({
               <Field label="About">
                 <select className="field" value={v.item} onChange={(e) => { setEdited(false); set("item", e.target.value); }}>
                   <option value="">Nothing specific</option>
-                  {c.readiness.missing.map((m) => (
+                  {askOptions(c, v.item).map((m) => (
                     <option key={m}>{m}</option>
                   ))}
                 </select>
@@ -280,13 +293,19 @@ export default function ActionDialog({
             <Note>
               <div className="mb-1.5 text-xs font-medium text-[var(--muted-foreground)]">Included in the pack</div>
               <ul className="space-y-1">
-                {docs.filter((d) => d.done).map((d) => (
-                  <li key={d.label}>✓ {d.label}</li>
-                ))}
-                <li>✓ Claim form with codes and itemized bill</li>
+                {docs.filter((d) => d.done).map((d) => {
+                  const f = docFor(c, d);
+                  return (
+                    <li key={d.label}>
+                      ✓ {d.label}
+                      {f ? <span className="text-[var(--muted-foreground)]"> · {f.name}</span> : <span className="text-[var(--muted-foreground)]"> · marked received, no file</span>}
+                    </li>
+                  );
+                })}
+                <li>✓ {profileOf(c) === "us" ? "CMS-1500 claim with CPT / ICD-10 codes (from the superbill)" : "Claim form with codes and itemized bill"}</li>
               </ul>
             </Note>
-            {docs.some((d) => !d.done) && <p className="text-[var(--warning)]">Not available yet: {docs.filter((d) => !d.done).map((d) => d.label).join(", ")}</p>}
+            {docs.some((d) => !d.done && !d.optional) && <p className="text-[var(--warning)]">Not available yet: {docs.filter((d) => !d.done && !d.optional).map((d) => d.label).join(", ")}</p>}
             <p className="text-xs text-[var(--muted-foreground)]">
               Checklist follows {payer.name}'s requirements ({payer.channel.toLowerCase()} submission).
             </p>

@@ -6,7 +6,12 @@ export interface Playbook {
   notes: string[];
   /** Documents the payer insists on, on top of the standard checklist. */
   extraDocs: string[];
+  /** US payers: whether prior authorization is required for these services. Not used in India. */
+  priorAuth?: boolean;
 }
+
+/** Whether a payer's playbook says prior authorization is required. */
+export const payerNeedsPriorAuth = (payerId: string) => !!PLAYBOOKS[payerId]?.priorAuth;
 
 export const PLAYBOOKS: Record<string, Playbook> = {
   star: {
@@ -35,7 +40,8 @@ export const PLAYBOOKS: Record<string, Playbook> = {
     contacts: [{ name: "Provider services", role: "Claims status", via: "Phone, 8am to 6pm ET" }],
     rejectionReasons: ["Eligibility not active on date of service", "Missing prior authorization", "Modifier error"],
     notes: ["Check eligibility the day before the visit.", "Appeals go in writing within 180 days."],
-    extraDocs: ["Prior authorization number"],
+    extraDocs: [],
+    priorAuth: true,
   },
   uhc: {
     submit: "Payer portal. Claims are checked against the member's plan at submission.",

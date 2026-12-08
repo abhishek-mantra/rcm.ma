@@ -52,6 +52,14 @@ export interface ChecklistItem {
   label: string;
   done: boolean;
   kind: "doc" | "check";
+  /** Stable id: the DocKind for documents, or policy / elig / preauth / codes / superbill for checks. Missing on cases saved before profiles. */
+  key?: string;
+  /** The kind of document that completes this item (documents only). */
+  docKind?: DocKind;
+  /** Shown as "Optional" and not counted in readiness. */
+  optional?: boolean;
+  /** Made by the team, not uploaded by the clinic (e.g. the US superbill). */
+  generated?: boolean;
 }
 
 /** Payer's decision, once there is one. */
@@ -85,9 +93,42 @@ export interface BillLine {
   amount: number;
 }
 
+/** What a document is. Shared with MA. */
+export type DocKind =
+  | "card"
+  | "kyc"
+  | "prescription"
+  | "reports"
+  | "discharge"
+  | "bill"
+  | "preauth_form"
+  | "claim_form"
+  | "consent"
+  | "cheque"
+  | "implant"
+  | "referral"
+  | "eob"
+  | "other";
+
+/** India claims are cashless (pre-auth at the hospital) or reimbursement (patient pays, then claims). */
+export type ClaimType = "Cashless" | "Reimbursement";
+
+/** A document the clinic sent over the bridge. Shared with MA. */
+export interface BridgeDoc {
+  id: string;
+  name: string;
+  kind: DocKind;
+  mime: string;
+  size: number;
+  dataUrl?: string;
+  at: number;
+}
+
 /** A request from the claims team to the clinic (shown in MA as "Needs you"). */
 export interface ClinicAsk {
   id: string;
+  /** The kind of document being asked for, when the request is about one. */
+  docKind?: DocKind;
   title: string;
   detail: string;
   at: number;
@@ -100,7 +141,15 @@ export interface ClaimCase {
   /** Id of the claim in MA when the clinic raised it there. */
   externalId?: string;
   asks?: ClinicAsk[];
+  /** Documents received from the clinic. The file contents live in a separate storage key. */
+  documents: BridgeDoc[];
+  /** Ids the team removed (illegible, wrong file), so a repeated raise from MA does not bring them back. */
+  removedDocs?: string[];
   clinicId: string;
+  /** India only. Missing means Cashless. */
+  claimType?: ClaimType;
+  /** US only: a secondary claim, which also asks for the primary payer's EOB. */
+  secondary?: boolean;
   patient: string;
   doctor: string;
   service: string;

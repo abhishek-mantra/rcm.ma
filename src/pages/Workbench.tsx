@@ -1,19 +1,23 @@
 import { useState, type ReactNode } from "react";
 import { Link, useParams } from "react-router";
 import { AnimatePresence, motion } from "motion/react";
-import { ArrowLeft, Check, Circle, FileText, FolderSearch, Zap } from "lucide-react";
+import { ArrowLeft, Check, Circle, Eye, FileText, FolderSearch, Send, Zap } from "lucide-react";
 import clsx from "clsx";
 import { useApp } from "../context";
 import { useNow } from "../lib/useNow";
-import { assignCases, runAction, useCase } from "../data/store";
+import { assignCases, receiveDocument, removeDocument, runAction, useCase } from "../data/store";
 import { ACTIONS, blockedReason, primaryAction, type ActionKey } from "../data/actions";
 import { actionBlock, canAssign, ownsCase } from "../data/permissions";
 import { STAGE_LABEL } from "../data/queues";
 import { clinicById, payerById, staffById, WORKERS } from "../data/refdata";
-import type { ChecklistItem, ClaimCase, StageKey } from "../data/types";
+import type { BridgeDoc, ChecklistItem, ClaimCase, StageKey } from "../data/types";
+import { docKindOf, keyOf, missingDocItems } from "../data/checklist";
+import type { DocKind } from "../data/types";
+import { docFor, sampleDoc } from "../data/documents";
 import { ageDays, currencyOf, fmtMoney } from "../lib/format";
 import { Avatar, BallChip, Button, Card, Chip, CountUp, EASE, EmptyState, Reveal, Segmented, SlaChip, SPRING, toast } from "../components/ui";
 import ActionDialog, { actionToast } from "../components/ActionDialog";
+import DocumentsPanel, { DocViewer } from "../components/Documents";
 
 const TABS = ["Overview", "Documents", "Codes & bill", "Payer comms", "Timeline"] as const;
 type Tab = (typeof TABS)[number];
@@ -46,7 +50,7 @@ function stepOf(c: ClaimCase): number {
 }
 
 /** Checklist items that unlock a specific action instead of a simple "received". */
-const CHECK_ACTION: Record<string, ActionKey> = { "Eligibility verified": "verify", "Pre-auth number": "preauth" };
+const CHECK_ACTION: Record<string, ActionKey> = { elig: "verify", preauth: "preauth" };
 
 const fmtWhen = (t: number) => new Date(t).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 
@@ -112,7 +116,8 @@ export default function Workbench() {
   const { persona } = useApp();
   const actor = staffById(persona.userId)?.name ?? persona.label;
   const [tab, setTab] = useState<Tab>("Overview");
-  const [dlg, setDlg] = useState<{ key: ActionKey | null; nonce: number } | null>(null);
+  const [dlg, setDlg] = useState<{ key: ActionKey | null; nonce: number; preset?: Record<string, string> } | null>(null);
+  const [preview, setPreview] = useState<BridgeDoc | null>(null);
 
   if (!c) {
     return (
@@ -144,14 +149,13 @@ export default function Workbench() {
   const clinic = clinicById(c.clinicId);
   const next = primaryAction(c, now);
   const nextDef = next ? ACTIONS.find((a) => a.key === next.key) : undefined;
-  const docs = c.checklist.filter((i) => i.kind === "doc");
   const comms = c.events.filter((e) => e.payerComm);
   const timeline = [...c.events].sort((a, b) => b.at - a.at);
   const closed = c.stage === "closed";
-  const pct = Math.round((c.readiness.done / c.readiness.total) * 100);
+  const pct = c.readiness.total ? Math.round((c.readiness.done / c.readiness.total) * 100) : 100;
   const billTotal = c.billLines.reduce((s, b) => s + b.amount, 0);
 
-  const openAction = (key: ActionKey) => setDlg({ key, nonce: Date.now() });
+  const openAction = (key: ActionKey, preset?: Record<string, string>) => setDlg({ key, nonce: Date.now(), preset });
 
   const confirm = (payload: Record<string, string>) => {
     if (!dlg?.key) return;
@@ -161,11 +165,28 @@ export default function Workbench() {
     setDlg({ ...dlg, key: null });
   };
 
-  const canReceive = (i: ChecklistItem) => !i.done && PRE_SUBMIT.includes(c.stage) && (i.kind === "doc" || i.label === "Diagnosis & procedure codes");
-  const receive = (i: ChecklistItem) => {
-    runAction(c.id, "simulate_clinic", { file: i.label }, "Clinic");
-    toast(`${i.label} marked as received`);
+  /** Demo stand-in for the clinic uploading in MA: one sample document for the next thing missing. */
+  const pendingUpload = (): { label: string; kind: DocKind } | null => {
+    if (!PRE_SUBMIT.includes(c.stage)) return null;
+    const missing = missingDocItems(c.checklist);
+    const asked = (c.asks ?? []).find((a) => !a.resolved && a.docKind && missing.some((i) => docKindOf(i) === a.docKind));
+    const item = (asked && missing.find((i) => docKindOf(i) === asked.docKind)) || missing[0];
+    return item ? { label: item.label, kind: docKindOf(item) ?? "other" } : null;
   };
+  const simulateUpload = () => {
+    const p = pendingUpload();
+    if (p) {
+      const at = Date.now();
+      const doc = sampleDoc(c, p.kind, at, `${c.id}-sim-${p.kind}-${at}`);
+      const ask = (c.asks ?? []).find((a) => !a.resolved && a.docKind === p.kind);
+      receiveDocument(c.id, doc, ask?.id);
+      toast(`Clinic uploaded ${doc.name}`);
+    } else {
+      runAction(c.id, "simulate_clinic", {}, "Clinic");
+      toast("Clinic responded in MA. Documents received");
+    }
+  };
+  const canSimulate = PRE_SUBMIT.includes(c.stage) && (!!pendingUpload() || c.ball === "clinic");
 
   const assign = (staffId: string | null) => {
     assignCases([c.id], staffId);
@@ -174,7 +195,7 @@ export default function Workbench() {
   };
 
   const itemAction = (i: ChecklistItem) => {
-    const a = CHECK_ACTION[i.label];
+    const a = CHECK_ACTION[keyOf(i)];
     return a && !blockedReason(c, ACTIONS.find((x) => x.key === a)!) ? a : null;
   };
 
@@ -189,7 +210,11 @@ export default function Workbench() {
     return roleWhy(key);
   };
   const cantAct = ACTIONS.every((a) => a.key === "simulate_clinic" || roleWhy(a.key));
-  /** Marking a document received follows case ownership for exec/tpa. */
+  const askAction = ACTIONS.find((a) => a.key === "ask_clinic")!;
+  /** Why the viewer cannot ask the clinic (role, ownership or stage), or null. */
+  const askWhy: string | null = roleWhy("ask_clinic") ?? blockedReason(c, askAction);
+  const askable = (i: ChecklistItem) => i.kind === "doc" && !i.done && !askWhy;
+  /** The demo upload follows case ownership for exec/tpa. */
   const receiveWhy: string | null =
     lead || persona.id === "am" ? null : !c.assignedTo ? "Not assigned yet. The team lead assigns cases" : !ownsCase(persona, c) ? `Assigned to ${ownerName}` : null;
   const nextWhy = next ? stickyWhy(next.key) : null;
@@ -327,21 +352,29 @@ export default function Workbench() {
               <ul className="space-y-1">
                 {c.checklist.map((i) => {
                   const a = !i.done ? itemAction(i) : null;
-                  const recv = canReceive(i);
+                  const file = i.done && i.kind === "doc" ? docFor(c, i) : undefined;
                   return (
                     <li key={i.label} className="flex items-center gap-2.5 rounded-xl px-2 py-1.5 text-sm hover:bg-[var(--muted)]">
                       <motion.span key={String(i.done)} initial={{ scale: 0.5 }} animate={{ scale: 1 }} transition={SPRING} className="flex">
                         {i.done ? <Check className="h-4 w-4 rounded-full bg-emerald-500 p-0.5 text-white" /> : <Circle className="h-4 w-4 text-[var(--muted-foreground)]" />}
                       </motion.span>
-                      <span className={clsx("flex-1", !i.done && "text-[var(--warning)]")}>{i.label}</span>
-                      {recv && (
+                      {file ? (
+                        <button onClick={() => setPreview(file)} title={`Preview ${file.name}`} className="group flex flex-1 cursor-pointer items-center gap-1.5 text-left hover:text-[var(--primary)]">
+                          <span className="group-hover:underline">{i.label}</span>
+                          <Eye className="h-3.5 w-3.5 text-[var(--muted-foreground)] group-hover:text-[var(--primary)]" />
+                        </button>
+                      ) : (
+                        <span className={clsx("flex-1", !i.done && !i.optional && "text-[var(--warning)]", !i.done && i.optional && "text-[var(--muted-foreground)]")}>{i.label}</span>
+                      )}
+                      {i.optional && <span className="rounded-full bg-[var(--muted)] px-2 py-0.5 text-[11px] font-medium text-[var(--muted-foreground)]">Optional</span>}
+                      {i.generated && <span className="rounded-full bg-[var(--muted)] px-2 py-0.5 text-[11px] font-medium text-[var(--muted-foreground)]">Generated</span>}
+                      {askable(i) && (
                         <button
-                          disabled={!!receiveWhy}
-                          title={receiveWhy ?? undefined}
-                          onClick={() => receive(i)}
-                          className="cursor-pointer rounded-full bg-[var(--primary-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--primary)] hover:bg-[var(--primary)] hover:text-white disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-[var(--primary-soft)] disabled:hover:text-[var(--primary)]"
+                          onClick={() => openAction("ask_clinic", { item: i.label })}
+                          title={`Ask the clinic for ${i.label}`}
+                          className="cursor-pointer rounded-full bg-[var(--primary-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--primary)] hover:bg-[var(--primary)] hover:text-white"
                         >
-                          Received
+                          Ask clinic
                         </button>
                       )}
                       {a && (
@@ -414,42 +447,40 @@ export default function Workbench() {
                 )}
 
                 {tab === "Documents" && (
-                  <ul className="divide-y divide-[var(--border)] text-sm">
-                    {docs.map((d) => (
-                      <li key={d.label} className="flex items-center justify-between gap-3 py-3">
+                  <DocumentsPanel
+                    c={c}
+                    askWhy={askWhy}
+                    removeWhy={roleWhy("ask_clinic")}
+                    onPreview={setPreview}
+                    onAsk={(item, message) => openAction("ask_clinic", message ? { item, message } : { item })}
+                    onRemove={(d, reason) => {
+                      removeDocument(c.id, d.id, reason, actor);
+                      toast(`${d.name} removed`, "info");
+                    }}
+                    packRow={
+                      <div className="flex items-center justify-between gap-3 text-sm">
                         <span className="flex items-center gap-3">
-                          <span className={clsx("flex h-9 w-9 items-center justify-center rounded-xl", d.done ? "bg-[var(--success-bg)] text-[var(--success)]" : "bg-[var(--muted)] text-[var(--muted-foreground)]")}>
+                          <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[var(--primary-soft)] text-[var(--primary)]">
                             <FileText className="h-4 w-4" />
                           </span>
-                          {d.label}
+                          <span>
+                            Claim pack
+                            <span className="block text-xs text-[var(--muted-foreground)]">
+                              {c.checklist.filter((i) => i.kind === "doc" && i.done).length} documents go in the pack
+                            </span>
+                          </span>
                         </span>
                         <span className="flex items-center gap-2">
-                          {d.done ? <Chip tone="green">Received</Chip> : <Chip tone="amber">Missing</Chip>}
-                          {canReceive(d) && (
-                            <Button size="sm" disabled={!!receiveWhy} title={receiveWhy ?? undefined} onClick={() => receive(d)}>
-                              Mark received
+                          {c.packBuilt ? <Chip tone="green">Built</Chip> : <Chip>Not built</Chip>}
+                          {!c.packBuilt && c.stage === "ready_to_submit" && (
+                            <Button size="sm" variant="primary" disabled={!!roleWhy("build_pack")} title={roleWhy("build_pack") ?? undefined} onClick={() => openAction("build_pack")}>
+                              Build pack
                             </Button>
                           )}
                         </span>
-                      </li>
-                    ))}
-                    <li className="flex items-center justify-between gap-3 py-3">
-                      <span className="flex items-center gap-3">
-                        <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[var(--primary-soft)] text-[var(--primary)]">
-                          <FileText className="h-4 w-4" />
-                        </span>
-                        Claim pack
-                      </span>
-                      <span className="flex items-center gap-2">
-                        {c.packBuilt ? <Chip tone="green">Built</Chip> : <Chip>Not built</Chip>}
-                        {!c.packBuilt && c.stage === "ready_to_submit" && (
-                          <Button size="sm" variant="primary" disabled={!!roleWhy("build_pack")} title={roleWhy("build_pack") ?? undefined} onClick={() => openAction("build_pack")}>
-                            Build pack
-                          </Button>
-                        )}
-                      </span>
-                    </li>
-                  </ul>
+                      </div>
+                    }
+                  />
                 )}
 
                 {tab === "Codes & bill" && (
@@ -569,17 +600,11 @@ export default function Workbench() {
 
           <Reveal i={6}>
             <Card title="Demo controls">
-              <p className="mb-3 text-xs text-[var(--muted-foreground)]">Stand-in for what happens in MA. In the real product the clinic does this.</p>
-              <Button
-                className="w-full border-dashed"
-                disabled={c.ball !== "clinic"}
-                onClick={() => {
-                  runAction(c.id, "simulate_clinic", {}, "Clinic");
-                  toast("Clinic responded in MA. Documents received");
-                }}
-              >
-                Clinic responds in MA
+              <p className="mb-3 text-xs text-[var(--muted-foreground)]">Stand-in for the clinic uploading in MA. In the real product the clinic does this.</p>
+              <Button className="w-full border-dashed" disabled={!canSimulate || !!receiveWhy} title={receiveWhy ?? undefined} onClick={simulateUpload}>
+                <Send className="h-3.5 w-3.5" /> Simulate clinic upload
               </Button>
+              {pendingUpload() && <p className="mt-2 text-xs text-[var(--muted-foreground)]">Sends a sample {pendingUpload()!.label.toLowerCase()}.</p>}
             </Card>
           </Reveal>
         </div>
@@ -605,7 +630,9 @@ export default function Workbench() {
         </div>
       </div>
 
-      {dlg && <ActionDialog key={dlg.nonce} c={c} action={dlg.key} onClose={() => setDlg({ ...dlg, key: null })} onConfirm={confirm} />}
+      <DocViewer doc={preview} onClose={() => setPreview(null)} />
+
+      {dlg && <ActionDialog key={dlg.nonce} c={c} preset={dlg.preset} action={dlg.key} onClose={() => setDlg({ ...dlg, key: null })} onConfirm={confirm} />}
     </div>
   );
 }

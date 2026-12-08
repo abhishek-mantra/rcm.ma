@@ -1,31 +1,81 @@
 import { useSyncExternalStore } from "react";
-import type { ClaimCase } from "./types";
+import type { BridgeDoc, ClaimCase } from "./types";
 import { buildSeed } from "./seed";
-import { applyAction, type ActionKey, type Payload } from "./actions";
-import { caseFromRaise, type RaisePayload } from "./intake";
+import { applyAction, removeDoc, resolveAskForDoc, type ActionKey, type Payload } from "./actions";
+import { caseFromRaise, mergeRaise, type RaisePayload } from "./intake";
+import { addDocuments, normDoc, sampleDocsFor } from "./documents";
+import { itemByKey, upgradeCase } from "./checklist";
 import { send } from "../lib/bridge";
 
 /** Bump when the shape of a case changes, so stale saved data is not loaded. */
 const KEY = "rcm_ma_state_v2";
+/** File contents of documents, by doc id, kept apart so the main state stays small. */
+const DOCS_KEY = "rcm_ma_docs_v1";
 /** Seed deadlines are relative to load time, so refresh the demo after a working session. */
 const MAX_AGE_MS = 8 * 3_600_000;
+
+/** 3: checklists follow the case's region and claim type. Older saved states keep only the cases raised from MA (upgraded in place); seed cases are rebuilt. */
+const VERSION = 3;
 
 interface State {
   seededAt: number;
   cases: ClaimCase[];
+  version?: number;
 }
 
 function persist(s: State) {
   try {
-    localStorage.setItem(KEY, JSON.stringify(s));
+    const urls: Record<string, string> = {};
+    const light: State = {
+      ...s,
+      cases: s.cases.map((c) => ({
+        ...c,
+        documents: (c.documents ?? []).map(({ dataUrl, ...d }) => {
+          if (dataUrl) urls[d.id] = dataUrl;
+          return d;
+        }),
+      })),
+    };
+    localStorage.setItem(KEY, JSON.stringify(light));
+    try {
+      localStorage.setItem(DOCS_KEY, JSON.stringify(urls));
+    } catch {
+      /* storage full: previews are lost after a reload, the rest still works */
+    }
   } catch {
     /* storage unavailable: demo still works for this session */
   }
 }
 
+/** Puts file contents back on documents, and gives cases saved before documents existed a documents list. */
+function hydrate(s: State): State {
+  let urls: Record<string, string> = {};
+  try {
+    urls = JSON.parse(localStorage.getItem(DOCS_KEY) ?? "{}");
+  } catch {
+    /* no saved files */
+  }
+  return {
+    ...s,
+    cases: s.cases.map((c0) => {
+      // Cases saved before profiles keep their checklist; their items just get keys.
+      const c = upgradeCase(c0);
+      if (!Array.isArray(c.documents)) {
+        const bare = { ...c, documents: [] as BridgeDoc[] };
+        return c.externalId ? bare : { ...bare, documents: sampleDocsFor(bare, c.raisedAt) };
+      }
+      return { ...c, documents: c.documents.map((d) => (d.dataUrl || !urls[d.id] ? d : { ...d, dataUrl: urls[d.id] })) };
+    }),
+  };
+}
+
 function fresh(): State {
+  return freshWith([]);
+}
+
+function freshWith(kept: ClaimCase[]): State {
   const now = Date.now();
-  const s: State = { seededAt: now, cases: buildSeed(now) };
+  const s: State = { seededAt: now, cases: [...kept, ...buildSeed(now)], version: VERSION };
   persist(s);
   return s;
 }
@@ -35,7 +85,12 @@ function load(): State {
     const raw = localStorage.getItem(KEY);
     if (raw) {
       const s = JSON.parse(raw) as State;
-      if (Date.now() - s.seededAt < MAX_AGE_MS) return s;
+      if (Date.now() - s.seededAt < MAX_AGE_MS) {
+        const h = hydrate(s);
+        if (s.version === VERSION) return h;
+        // Saved before profiles: rebuild the seed cases with their proper checklists, keep the claims raised from MA.
+        return freshWith(h.cases.filter((c) => c.externalId));
+      }
     }
   } catch {
     /* fall through to a fresh seed */
@@ -81,7 +136,7 @@ export function syncCase(c: ClaimCase) {
     externalId: c.externalId,
     caseId: c.id,
     stage: c.stage,
-    verified: !!c.checklist.find((i) => i.label === "Eligibility verified")?.done,
+    verified: !!itemByKey(c.checklist, "elig")?.done,
     approved: c.decision?.approved ?? 0,
     note: c.note ?? null,
     asks: c.asks ?? [],
@@ -95,7 +150,14 @@ export const syncAll = () => state.cases.forEach(syncCase);
 /** A clinic raised a claim in MA. Creates the case once; later messages for it are ignored. */
 export function intake(p: RaisePayload) {
   const existing = state.cases.find((c) => c.externalId === p.externalId);
-  if (existing) return syncCase(existing);
+  if (existing) {
+    const merged = mergeRaise(existing, p, Date.now());
+    if (merged !== existing) {
+      state = { ...state, cases: state.cases.map((c) => (c === existing ? merged : c)) };
+      emit();
+    }
+    return syncCase(merged);
+  }
   const c = caseFromRaise(p, Date.now());
   state = { ...state, cases: [c, ...state.cases] };
   emit();
@@ -103,10 +165,13 @@ export function intake(p: RaisePayload) {
 }
 
 /** The clinic answered a request, or sent a message, in MA. */
-export function fromClinic(externalId: string, kind: "response" | "message", d: { requestId?: string; file?: string; text?: string }) {
+export function fromClinic(externalId: string, kind: "response" | "message", d: { requestId?: string; file?: string; document?: BridgeDoc; text?: string }) {
   const target = state.cases.find((c) => c.externalId === externalId);
   if (!target) return;
-  if (kind === "response") {
+  const doc = kind === "response" ? normDoc(d.document, Date.now()) : null;
+  if (doc) {
+    receiveDocument(target.id, doc, d.requestId, d.text);
+  } else if (kind === "response") {
     runAction(target.id, "simulate_clinic", { requestId: d.requestId ?? "", file: d.file ?? "", text: d.text ?? "" }, "Clinic");
   } else {
     const now = Date.now();
@@ -118,6 +183,24 @@ export function fromClinic(externalId: string, kind: "response" | "message", d: 
     };
     emit();
   }
+}
+
+/** The clinic sent a document (from MA, or the demo control): add it, tick its checklist item, resolve the ask it answers. */
+export function receiveDocument(caseId: string, doc: BridgeDoc, requestId?: string, text?: string) {
+  const now = Date.now();
+  state = { ...state, cases: state.cases.map((c) => (c.id === caseId ? resolveAskForDoc(addDocuments(c, [doc], now), doc, requestId, text, now) : c)) };
+  emit();
+  const after = state.cases.find((c) => c.id === caseId);
+  if (after) syncCase(after);
+}
+
+/** The team removed a document (illegible or wrong). */
+export function removeDocument(caseId: string, docId: string, reason: string, actor: string) {
+  const now = Date.now();
+  state = { ...state, cases: state.cases.map((c) => (c.id === caseId ? removeDoc(c, docId, reason, actor, now) : c)) };
+  emit();
+  const after = state.cases.find((c) => c.id === caseId);
+  if (after) syncCase(after);
 }
 
 export function resetDemo() {
