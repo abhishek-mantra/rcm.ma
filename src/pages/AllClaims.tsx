@@ -4,6 +4,7 @@ import { AnimatePresence, motion } from "motion/react";
 import { ArrowDown, ArrowUp, ArrowUpDown, Search } from "lucide-react";
 import clsx from "clsx";
 import { useApp } from "../context";
+import { canAssign } from "../data/permissions";
 import { assignCases, useCases } from "../data/store";
 import { useNow } from "../lib/useNow";
 import { BALL_LABEL, STAGE_LABEL } from "../data/queues";
@@ -49,6 +50,7 @@ export default function AllClaims() {
     setBall((params.get("ball") as Ball | null) ?? "");
     setPayer(params.get("payer") ?? "");
   }, [params]);
+  const lead = canAssign(persona);
   const [assignee, setAssignee] = useState("all");
   const [sort, setSort] = useState<SortKey>("raised");
   const [dir, setDir] = useState<Dir>("desc");
@@ -259,6 +261,7 @@ export default function AllClaims() {
                         </td>
                         <td className="whitespace-nowrap px-3 py-3 text-xs text-[var(--muted-foreground)]">{ageDays(c, now)}d ago</td>
                         <td className="py-3 pl-3 pr-5">
+                          {lead ? (
                           <select
                             value={c.assignedTo ?? ""}
                             onChange={(e) => assign(c, e.target.value || null)}
@@ -272,6 +275,11 @@ export default function AllClaims() {
                               </option>
                             ))}
                           </select>
+                          ) : c.assignedTo ? (
+                            <span className="text-xs">{staffById(c.assignedTo)?.name}</span>
+                          ) : (
+                            <Chip tone="gray">Unassigned</Chip>
+                          )}
                         </td>
                       </motion.tr>
                     ))}

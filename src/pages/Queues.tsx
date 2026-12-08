@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import { AnimatePresence, motion } from "motion/react";
 import { ArrowDown, ArrowUp, ArrowUpDown, ChevronRight, Search } from "lucide-react";
@@ -7,6 +7,7 @@ import { useApp } from "../context";
 import { assignCases, runAction, useCases } from "../data/store";
 import { useNow } from "../lib/useNow";
 import { QUEUES } from "../data/queues";
+import { actionBlock, seesAllQueues } from "../data/permissions";
 import { ACTIONS, primaryAction, type ActionKey } from "../data/actions";
 import { PAYERS, WORKERS, clinicById, payerById, staffById } from "../data/refdata";
 import type { ClaimCase } from "../data/types";
@@ -59,10 +60,19 @@ export default function Queues() {
   const [bulkTo, setBulkTo] = useState<string>(WORKERS[0].id);
   const [dlg, setDlg] = useState<{ id: string; key: ActionKey | null; nonce: number } | null>(null);
 
+  const isLead = seesAllQueues(persona);
+  const whoParam = params.get("who");
+  useEffect(() => {
+    if (isLead) setAssignee(whoParam ?? "all");
+  }, [whoParam, isLead]);
+
   const queue = QUEUES.find((x) => x.key === params.get("q")) ?? QUEUES[0];
   const actor = staffById(persona.userId)?.name ?? persona.label;
 
-  const scoped = useMemo(() => all.filter((c) => clinicId === "all" || c.clinicId === clinicId), [all, clinicId]);
+  const scoped = useMemo(
+    () => all.filter((c) => (clinicId === "all" || c.clinicId === clinicId) && (isLead || c.assignedTo === persona.userId)),
+    [all, clinicId, isLead, persona.userId],
+  );
 
   const inQueue = useMemo(() => scoped.filter((c) => queue.match(c, now)), [scoped, queue, now]);
 
@@ -77,17 +87,17 @@ export default function Queues() {
       ready: (a, b) => a.readiness.done / a.readiness.total - b.readiness.done / b.readiness.total,
     };
     return inQueue
-      .filter((c) => (assignee === "mine" ? c.assignedTo === persona.userId : assignee === "unassigned" ? c.assignedTo === null : assignee === "all" ? true : c.assignedTo === assignee))
+      .filter((c) => (!isLead ? true : assignee === "mine" ? c.assignedTo === persona.userId : assignee === "unassigned" ? c.assignedTo === null : assignee === "all" ? true : c.assignedTo === assignee))
       .filter((c) => !payer || c.payerId === payer)
       .filter((c) => !needle || c.patient.toLowerCase().includes(needle) || c.id.toLowerCase().includes(needle) || c.service.toLowerCase().includes(needle))
       .sort((a, b) => m * cmp[sort](a, b));
-  }, [inQueue, assignee, payer, q, sort, dir, persona.userId]);
+  }, [inQueue, assignee, payer, q, sort, dir, persona.userId, isLead]);
 
   const showClinic = clinicId === "all";
   const visibleSelected = items.filter((c) => selected.has(c.id));
   const allSelected = items.length > 0 && visibleSelected.length === items.length;
   const overdue = inQueue.filter((c) => slaState(c.dueAt, now) === "breached").length;
-  const filtered = assignee !== "all" || !!payer || !!q;
+  const filtered = (isLead && assignee !== "all") || !!payer || !!q;
   const dlgCase = dlg ? all.find((c) => c.id === dlg.id) : undefined;
 
   const pick = (key: string) => {
@@ -131,7 +141,7 @@ export default function Queues() {
   return (
     <div className="mx-auto max-w-7xl space-y-6">
       <Reveal>
-        <PageHeader title="Work queues" subtitle={`${queue.label}: ${queue.action}. SLA ${queue.sla}.`} />
+        <PageHeader title="Work queues" subtitle={`${queue.label}: ${queue.action}. SLA ${queue.sla}.${isLead ? "" : " Showing only cases assigned to you."}`} />
       </Reveal>
 
       {/* Queue tabs */}
@@ -189,6 +199,7 @@ export default function Queues() {
               </option>
             ))}
           </select>
+          {isLead && (
           <select className="field !w-auto" value={assignee} onChange={(e) => setAssignee(e.target.value)} aria-label="Assignee">
             <option value="all">Anyone</option>
             <option value="mine">Assigned to me</option>
@@ -199,6 +210,7 @@ export default function Queues() {
               </option>
             ))}
           </select>
+          )}
           {filtered && (
             <Button size="sm" onClick={() => { setQ(""); setPayer(""); setAssignee("all"); }}>
               Clear filters
@@ -209,7 +221,7 @@ export default function Queues() {
 
       {/* Bulk bar */}
       <AnimatePresence>
-        {visibleSelected.length > 0 && (
+        {isLead && visibleSelected.length > 0 && (
           <motion.div
             initial={{ opacity: 0, y: -10, height: 0 }}
             animate={{ opacity: 1, y: 0, height: "auto" }}
@@ -249,8 +261,8 @@ export default function Queues() {
         <div className="glass overflow-hidden rounded-3xl">
           {items.length === 0 ? (
             <EmptyState
-              title={inQueue.length === 0 ? "This queue is clear" : "No cases match these filters"}
-              hint={inQueue.length === 0 ? `Nothing waiting under "${queue.label}". New work lands here as cases move along.` : "Try a different search or clear the filters."}
+              title={inQueue.length === 0 ? (isLead ? "This queue is clear" : "Nothing assigned to you yet") : "No cases match these filters"}
+              hint={inQueue.length === 0 ? (!isLead ? "Nothing assigned to you in this queue yet. The team lead assigns cases." : `Nothing waiting under "${queue.label}". New work lands here as cases move along.`) : "Try a different search or clear the filters."}
               action={filtered ? <Button onClick={() => { setQ(""); setPayer(""); setAssignee("all"); }}>Clear filters</Button> : undefined}
             />
           ) : (
@@ -258,6 +270,7 @@ export default function Queues() {
               <table className="w-full text-sm">
                 <thead className="border-b border-[var(--border)] text-left text-xs text-[var(--muted-foreground)]">
                   <tr>
+                    {isLead ? (
                     <th className="w-10 py-3 pl-5 pr-2">
                       <input
                         type="checkbox"
@@ -267,6 +280,7 @@ export default function Queues() {
                         aria-label="Select all"
                       />
                     </th>
+                    ) : <th className="w-3 py-3 pl-2" />}
                     <SortTh label="Patient" k="patient" sort={sort} dir={dir} onSort={onSort} />
                     <SortTh label="Payer / TPA" k="payer" sort={sort} dir={dir} onSort={onSort} />
                     <SortTh label="Amount" k="amount" sort={sort} dir={dir} onSort={onSort} right />
@@ -283,6 +297,7 @@ export default function Queues() {
                       const p = payerById(c.payerId);
                       const next = primaryAction(c, now);
                       const nextDef = next ? ACTIONS.find((a) => a.key === next.key) : undefined;
+                      const block = next ? actionBlock(persona, c, next.key) : null;
                       return (
                         <motion.tr
                           key={c.id}
@@ -293,9 +308,11 @@ export default function Queues() {
                           transition={SPRING}
                           className={clsx("border-t border-[var(--border)] align-middle transition-colors hover:bg-white/70", selected.has(c.id) && "bg-[var(--primary-soft)]")}
                         >
+                          {isLead ? (
                           <td className="py-3 pl-5 pr-2">
                             <input type="checkbox" className="h-4 w-4 cursor-pointer accent-[var(--primary)]" checked={selected.has(c.id)} onChange={() => toggle(c.id)} aria-label={`Select ${c.id}`} />
                           </td>
+                          ) : <td className="w-3 pl-2" />}
                           <td className="min-w-[210px] px-3 py-3">
                             <div className="flex items-center gap-3">
                               <Avatar name={c.patient} size={36} />
@@ -323,6 +340,7 @@ export default function Queues() {
                             <SlaChip dueAt={c.dueAt} now={now} followUp={c.stage === "with_payer"} />
                           </td>
                           <td className="px-3 py-3">
+                            {isLead ? (
                             <select
                               value={c.assignedTo ?? ""}
                               onChange={(e) => assign([c.id], e.target.value || null)}
@@ -336,9 +354,19 @@ export default function Queues() {
                                 </option>
                               ))}
                             </select>
+                            ) : (
+                              <span className="text-xs">{staffById(c.assignedTo)?.name ?? "Unassigned"}</span>
+                            )}
                           </td>
                           <td className="whitespace-nowrap py-3 pl-3 pr-5 text-right">
-                            {next && nextDef ? (
+                            {next && nextDef && block ? (
+                              <span className="inline-flex items-center gap-2">
+                                <span className="max-w-[170px] whitespace-normal text-left text-xs text-[var(--muted-foreground)]" title={block}>{block}</span>
+                                <Link to={`/claims/${c.id}`} className="inline-flex items-center text-xs text-[var(--muted-foreground)] hover:text-[var(--foreground)]">
+                                  Open <ChevronRight className="h-3.5 w-3.5" />
+                                </Link>
+                              </span>
+                            ) : next && nextDef ? (
                               <Button size="sm" variant="primary" title={next.why} onClick={() => setDlg({ id: c.id, key: next.key, nonce: Date.now() })}>
                                 {nextDef.label}
                               </Button>

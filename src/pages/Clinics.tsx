@@ -2,6 +2,8 @@ import { useMemo, useState } from "react";
 import { Link } from "react-router";
 import { Building2, Check, ChevronRight, Plus, Trash2 } from "lucide-react";
 import clsx from "clsx";
+import { useApp } from "../context";
+import { canEditClinics } from "../data/permissions";
 import { useCases } from "../data/store";
 import { CLINICS, payerById } from "../data/refdata";
 import { CLINIC_PROFILES } from "../data/playbooks";
@@ -32,6 +34,7 @@ export default function Clinics() {
   const all = useCases();
   const [ov, setOv] = useLocalState<Overrides>("rcm_ma_clinics_v1", {});
   const [openId, setOpenId] = useState<string | null>(null);
+  const { persona } = useApp();
 
   const get = (id: string): Override => ov[id] ?? base(id);
 
@@ -130,6 +133,7 @@ export default function Clinics() {
           waitingCount={waiting.length}
           outstanding={fmtMoney(outstanding, clinic.currency, true)}
           value={get(clinic.id)}
+          readOnly={!canEditClinics(persona)}
           onSave={(patch, msg) => {
             update(clinic.id, patch);
             toast(msg);
@@ -158,8 +162,10 @@ function ClinicModal({
   waitingCount,
   outstanding,
   value,
+  readOnly,
   onSave,
 }: {
+  readOnly: boolean;
   open: boolean;
   onClose: () => void;
   clinicId: string;
@@ -196,14 +202,15 @@ function ClinicModal({
         <section>
           <div className="mb-2 flex items-center justify-between">
             <h3 className="text-sm font-semibold">Onboarding checklist</h3>
-            <span className="text-xs text-[var(--muted-foreground)]">{done}/{steps.length} done</span>
+            <span className="flex items-center gap-2 text-xs text-[var(--muted-foreground)]">{readOnly && <Chip>View only</Chip>}{done}/{steps.length} done</span>
           </div>
           <ul className="space-y-1.5">
             {steps.map(([step, d]) => (
               <li key={step}>
                 <button
+                  disabled={readOnly}
                   onClick={() => onSave({ done: { ...value.done, [step]: !d } }, d ? `Reopened: ${step}` : `Ticked: ${step}`)}
-                  className="flex w-full cursor-pointer items-center gap-3 rounded-2xl bg-[var(--muted)] px-3 py-2.5 text-left text-sm transition hover:bg-[var(--primary-soft)]"
+                  className="flex w-full cursor-pointer items-center disabled:cursor-default disabled:hover:bg-[var(--muted)] gap-3 rounded-2xl bg-[var(--muted)] px-3 py-2.5 text-left text-sm transition hover:bg-[var(--primary-soft)]"
                 >
                   <span className={clsx("flex h-5 w-5 items-center justify-center rounded-full border", d ? "border-emerald-500 bg-emerald-500 text-white" : "border-[var(--warning)] bg-white")}>
                     {d && <Check className="h-3 w-3" />}
@@ -228,15 +235,17 @@ function ClinicModal({
           <h3 className="text-sm font-semibold">Contract and account</h3>
           <label className="block text-xs text-[var(--muted-foreground)]">
             Fee model
-            <input className="field mt-1 w-full" value={fee} onChange={(e) => setFee(e.target.value)} />
+            <input className="field mt-1 w-full" value={fee} disabled={readOnly} onChange={(e) => setFee(e.target.value)} />
           </label>
           <label className="block text-xs text-[var(--muted-foreground)]">
             Main contact
-            <input className="field mt-1 w-full" value={contact} onChange={(e) => setContact(e.target.value)} />
+            <input className="field mt-1 w-full" value={contact} disabled={readOnly} onChange={(e) => setContact(e.target.value)} />
           </label>
-          <Button size="sm" variant="primary" disabled={fee === value.feeModel && contact === value.contact} onClick={() => onSave({ feeModel: fee.trim(), contact: contact.trim() }, "Contract details saved")}>
-            Save details
-          </Button>
+          {!readOnly && (
+            <Button size="sm" variant="primary" disabled={fee === value.feeModel && contact === value.contact} onClick={() => onSave({ feeModel: fee.trim(), contact: contact.trim() }, "Contract details saved")}>
+              Save details
+            </Button>
+          )}
         </section>
 
         <section>
@@ -245,13 +254,15 @@ function ClinicModal({
             {value.notes.map((n, idx) => (
               <li key={`${idx}-${n}`} className="flex items-start justify-between gap-3 rounded-2xl bg-[var(--muted)] px-3 py-2 text-sm">
                 <span>{n}</span>
-                <button aria-label="Remove note" onClick={() => onSave({ notes: value.notes.filter((_, j) => j !== idx) }, "Note removed")} className="cursor-pointer text-[var(--muted-foreground)] hover:text-[var(--danger)]">
-                  <Trash2 className="h-4 w-4" />
-                </button>
+                {!readOnly && (
+                  <button aria-label="Remove note" onClick={() => onSave({ notes: value.notes.filter((_, j) => j !== idx) }, "Note removed")} className="cursor-pointer text-[var(--muted-foreground)] hover:text-[var(--danger)]">
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                )}
               </li>
             ))}
           </ul>
-          <div className="mt-2 flex gap-2">
+          {!readOnly && <div className="mt-2 flex gap-2">
             <input className="field flex-1" placeholder="Add a note" value={newNote} onChange={(e) => setNewNote(e.target.value)} />
             <Button
               variant="primary"
@@ -263,7 +274,7 @@ function ClinicModal({
             >
               <Plus className="h-4 w-4" /> Add
             </Button>
-          </div>
+          </div>}
         </section>
       </div>
     </Modal>

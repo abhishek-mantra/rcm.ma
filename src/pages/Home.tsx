@@ -2,8 +2,9 @@ import { useMemo, useState } from "react";
 import { useNavigate } from "react-router";
 import clsx from "clsx";
 import { ArrowRight, Play, UserPlus } from "lucide-react";
+import { canSee, seesAllQueues } from "../data/permissions";
 import { useApp } from "../context";
-import { assignCases, useCases } from "../data/store";
+import { useCases } from "../data/store";
 import { useNow } from "../lib/useNow";
 import { QUEUES, queueOf, BALL_LABEL } from "../data/queues";
 import { CLINICS, WORKERS, clinicById, payerById, staffById } from "../data/refdata";
@@ -42,7 +43,14 @@ export default function Home() {
   const nav = useNavigate();
   const [period, setPeriod] = useState<Period>("30");
 
-  const cases = useMemo(() => all.filter((c) => clinicId === "all" || c.clinicId === clinicId), [all, clinicId]);
+  const isLead = persona.id === "lead";
+  const isAm = persona.id === "am";
+  const isWorker = !seesAllQueues(persona) && !isAm;
+  const cases = useMemo(
+    () => all.filter((c) => (clinicId === "all" || c.clinicId === clinicId) && (!isWorker || c.assignedTo === persona.userId)),
+    [all, clinicId, isWorker, persona.userId],
+  );
+  const reportsPath = canSee(persona, "/reports") ? "/reports" : "/claims";
   const me = staffById(persona.userId)!;
 
   const inProgress = cases.filter((c) => IN_PROGRESS.has(c.stage));
@@ -53,7 +61,7 @@ export default function Home() {
   const avgDays = paid.length ? paid.reduce((s, c) => s + c.decision!.daysToSettle, 0) / paid.length : null;
   const firstPass = decided.filter((c) => c.decision!.firstPass).length;
 
-  // Quick actions: the most urgent case for me, else the most urgent unassigned one.
+  // Quick actions: the most urgent case assigned to me. Never auto-assigns.
   const queued = cases.filter((c) => queueOf(c, now));
   const byDue = (a: ClaimCase, b: ClaimCase) => (a.dueAt ?? Infinity) - (b.dueAt ?? Infinity);
   const mine = queued.filter((c) => c.assignedTo === persona.userId).sort(byDue);
@@ -61,17 +69,10 @@ export default function Home() {
   const overdue = queued.filter((c) => slaState(c.dueAt, now) === "breached").length;
 
   const startNext = () => {
-    const next = mine[0] ?? unassigned[0];
-    if (!next) return toast("Nothing waiting right now. Queues are clear.", "info");
-    if (!mine[0]) assignCases([next.id], persona.userId);
+    const next = mine[0];
+    if (!next) return toast("Nothing assigned to you yet. The team lead assigns cases", "info");
     toast(`Starting ${next.id} · ${next.patient}`);
     nav(`/claims/${next.id}`);
-  };
-  const takeUnassigned = () => {
-    const next = unassigned[0];
-    if (!next) return toast("No unassigned cases to take.", "info");
-    assignCases([next.id], persona.userId);
-    toast(`${next.id} assigned to you`);
   };
 
   const hour = new Date(now).getHours();
@@ -82,16 +83,26 @@ export default function Home() {
       <Reveal>
         <PageHeader
           title={`${greeting}, ${me.name.split(" ")[0]}`}
-          subtitle={`${persona.label} · ${clinicId === "all" ? "all clinics" : clinicById(clinicId).name} · ${mine.length} on your list, ${overdue} overdue`}
+          subtitle={
+            isWorker
+              ? `${persona.label} · showing only cases assigned to you · ${mine.length} on your list, ${overdue} overdue`
+              : isLead
+                ? `${persona.label} · ${clinicId === "all" ? "all clinics" : clinicById(clinicId).name} · whole team · ${unassigned.length} unassigned, ${overdue} overdue`
+                : `${persona.label} · ${clinicId === "all" ? "all clinics" : clinicById(clinicId).name} · all cases`
+          }
           actions={
-            <>
-              <Button size="sm" onClick={takeUnassigned} disabled={unassigned.length === 0}>
-                <UserPlus className="h-4 w-4" /> Take next unassigned
+            isLead ? (
+              <Button variant="primary" onClick={() => nav("/queues")}>
+                <UserPlus className="h-4 w-4" /> Assign work{unassigned.length > 0 ? ` (${unassigned.length} unassigned)` : ""}
               </Button>
-              <Button variant="primary" onClick={startNext}>
-                <Play className="h-4 w-4" /> Start next case
-              </Button>
-            </>
+            ) : isWorker ? (
+              <div className="flex items-center gap-3">
+                {mine.length === 0 && <span className="text-xs text-[var(--muted-foreground)]">Nothing assigned to you yet. The team lead assigns cases</span>}
+                <Button variant="primary" onClick={startNext} disabled={mine.length === 0} title={mine.length === 0 ? "Nothing assigned to you yet. The team lead assigns cases" : undefined}>
+                  <Play className="h-4 w-4" /> Start next case
+                </Button>
+              </div>
+            ) : undefined
           }
         />
       </Reveal>
@@ -122,19 +133,19 @@ export default function Home() {
             <MoneyLines big totals={sumByCurrency(settledRecently, (c) => c.decision!.approved)} />
           </Tile>
         </Hit>
-        <Hit label="Rejected claims queue" className="h-full" onClick={() => nav("/queues?q=rejected")}>
+        <Hit label="Rejected claims queue" className="h-full" onClick={() => nav(isAm ? "/claims?stage=rejected" : "/queues?q=rejected")}>
           <Tile i={2} accent="var(--danger)" label="Rejected, to work" sub={`${rejected.length} claims`}>
             <MoneyLines big totals={sumByCurrency(rejected, (c) => c.amount)} />
           </Tile>
         </Hit>
-        <Hit label="Payer performance report" className="h-full" onClick={() => nav("/reports")}>
+        <Hit label="Payer performance report" className="h-full" onClick={() => nav(reportsPath)}>
           <Tile i={3} accent="var(--warning)" label="Avg days to settle" sub={`${paid.length} paid claims`}>
             <div className="text-3xl font-semibold">
               {avgDays === null ? "—" : <CountUp value={avgDays} format={(n) => n.toFixed(1)} />}
             </div>
           </Tile>
         </Hit>
-        <Hit label="Rejection and first-pass report" className="h-full col-span-2 lg:col-span-1" onClick={() => nav("/reports")}>
+        <Hit label="Rejection and first-pass report" className="h-full col-span-2 lg:col-span-1" onClick={() => nav(reportsPath)}>
           <Tile i={4} accent="var(--primary)" label="First-pass acceptance" sub={`Rejection rate ${pct(decided.filter((c) => c.stage === "rejected").length, decided.length)}`}>
             <div className="text-3xl font-semibold">
               {decided.length === 0 ? "—" : <CountUp value={ratio(firstPass, decided.length)} format={(n) => `${Math.round(n)}%`} />}
@@ -150,11 +161,12 @@ export default function Home() {
         ) : persona.id === "am" ? (
           <ClinicHealth now={now} />
         ) : (
-          <MyDay cases={cases} userId={persona.userId} now={now} />
+          <MyDay cases={cases} now={now} />
         )}
       </Reveal>
 
       {/* Queues */}
+      {!isAm && (
       <Reveal i={6}>
         <Card
           title="Queues"
@@ -188,13 +200,14 @@ export default function Home() {
           </div>
         </Card>
       </Reveal>
+      )}
 
       <div className="grid gap-6 lg:grid-cols-2">
         <Reveal i={7}>
           <Aging cases={cases} now={now} />
         </Reveal>
         <Reveal i={8}>
-          <BallInCourt cases={cases} />
+          <BallInCourt cases={cases} toClaims={isAm} />
         </Reveal>
       </div>
     </div>
@@ -203,35 +216,17 @@ export default function Home() {
 
 /* ---------- Persona panels ---------- */
 
-type Scope = "mine" | "all";
-
-function MyDay({ cases, userId, now }: { cases: ClaimCase[]; userId: string; now: number }) {
+function MyDay({ cases, now }: { cases: ClaimCase[]; now: number }) {
   const nav = useNavigate();
-  const [scope, setScope] = useState<Scope>("mine");
-  const queued = cases.filter((c) => queueOf(c, now));
-  const mine = queued.filter((c) => c.assignedTo === userId).sort((a, b) => (a.dueAt ?? Infinity) - (b.dueAt ?? Infinity));
-  const unassigned = queued.filter((c) => c.assignedTo === null);
-  const shown = scope === "mine" ? mine : [...queued].sort((a, b) => (a.dueAt ?? Infinity) - (b.dueAt ?? Infinity));
+  const shown = cases.filter((c) => queueOf(c, now)).sort((a, b) => (a.dueAt ?? Infinity) - (b.dueAt ?? Infinity));
 
   return (
     <Card
       title="My day"
-      subtitle={`${mine.length} assigned to you · ${unassigned.length} unassigned in queues`}
-      action={
-        <Segmented
-          id="home-myday"
-          size="sm"
-          value={scope}
-          onChange={setScope}
-          options={[
-            { value: "mine", label: "Mine", count: mine.length },
-            { value: "all", label: "All queued", count: queued.length },
-          ]}
-        />
-      }
+      subtitle={`${shown.length} assigned to you and waiting on a step`}
     >
       {shown.length === 0 ? (
-        <EmptyState title="Nothing here" hint="No cases match this view right now." />
+        <EmptyState title="Nothing assigned to you yet" hint="The team lead assigns cases. They will show up here." />
       ) : (
         <div className="-mx-2">
           <div className="hidden grid-cols-[1.6fr_1.2fr_1fr_auto_auto] gap-3 px-3 pb-2 text-xs text-[var(--muted-foreground)] md:grid">
@@ -279,11 +274,11 @@ function TeamWorkload({ cases, now }: { cases: ClaimCase[]; now: number }) {
     if (!worst) return toast(`${r.name} has nothing in queues`, "info");
     const q = queueOf(worst, now)!;
     toast(`Opening ${q.label} for ${r.name}`, "info");
-    nav(`/queues?q=${q.key}`);
+    nav(`/queues?q=${q.key}&who=${r.id === "none" ? "unassigned" : r.id}`);
   };
 
   return (
-    <Card title="Team workload" subtitle="Cases currently in a queue. Tap a person to open their most urgent queue.">
+    <Card title="Team workload" subtitle="Cases currently in a queue. Tap a person to open their most urgent queue, filtered to them.">
       <div className="space-y-1">
         {rows.map((r, i) => {
           const breached = r.items.filter((c) => slaState(c.dueAt, now) === "breached").length;
@@ -413,14 +408,14 @@ const BALL_COLOR: Record<string, string> = {
 };
 const BALL_QUEUE: Record<string, string> = { team: "/queues", clinic: "/queues?q=clinic", payer: "/queues?q=followup", patient: "/queues?q=balance" };
 
-function BallInCourt({ cases }: { cases: ClaimCase[] }) {
+function BallInCourt({ cases, toClaims }: { cases: ClaimCase[]; toClaims?: boolean }) {
   const nav = useNavigate();
   const [hover, setHover] = useState<Ball | null>(null);
   const open = cases.filter((c) => c.ball !== "none");
   const counts = BALL_ORDER.map((b) => ({ ball: b, n: open.filter((c) => c.ball === b).length }));
   const go = (b: Ball) => {
     toast(`Opening ${BALL_LABEL[b]} cases`, "info");
-    nav(BALL_QUEUE[b]);
+    nav(toClaims ? `/claims?ball=${b}` : BALL_QUEUE[b]);
   };
 
   return (

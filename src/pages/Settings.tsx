@@ -1,5 +1,7 @@
 import { useState } from "react";
 import { Eye, Plus, RotateCcw, Trash2 } from "lucide-react";
+import { useApp } from "../context";
+import { canEditSettings } from "../data/permissions";
 import { STAFF } from "../data/refdata";
 import { DEFAULT_SETTINGS, SLA_LABELS, removeTemplate, renderTemplate, resetSettings, setSla, setTemplate, useSettings } from "../data/settings";
 import { resetDemo } from "../data/store";
@@ -26,6 +28,8 @@ const LOCAL_KEYS = ["rcm_ma_team_v1", "rcm_ma_clinics_v1", "rcm_ma_payer_notes_v
 
 export default function Settings() {
   const settings = useSettings();
+  const { persona } = useApp();
+  const editable = canEditSettings(persona);
   const [tab, setTab] = useState<Tab>("team");
   const [team, setTeam] = useLocalState<Member[]>("rcm_ma_team_v1", STAFF.map((s) => ({ id: s.id, name: s.name, role: s.role })));
   const [newName, setNewName] = useState("");
@@ -68,7 +72,9 @@ export default function Settings() {
   const previewText = preview ? renderTemplate(tplDraft[preview] ?? settings.templates[preview] ?? "", SAMPLE) : "";
 
   return (
+    <fieldset disabled={!editable} className="contents">
     <div className="mx-auto max-w-5xl space-y-6">
+      {!editable && <div className="rounded-2xl bg-[var(--muted)] px-5 py-3 text-sm text-[var(--muted-foreground)]"><Chip>View only</Chip> Only the team lead can change settings.</div>}
       <Reveal>
         <PageHeader
           title="Settings"
@@ -303,5 +309,6 @@ export default function Settings() {
         </p>
       </Modal>
     </div>
+    </fieldset>
   );
 }

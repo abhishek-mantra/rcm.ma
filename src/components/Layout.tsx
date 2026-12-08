@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { NavLink, Outlet, useLocation, useNavigate } from "react-router";
+import { Navigate, NavLink, Outlet, useLocation, useNavigate } from "react-router";
 import clsx from "clsx";
 import { AnimatePresence, motion } from "motion/react";
 import { Bell, RotateCcw, Search } from "lucide-react";
@@ -11,6 +11,7 @@ import { QUEUES } from "../data/queues";
 import { slaState } from "../lib/format";
 import { useNow } from "../lib/useNow";
 import { useLinkStatus } from "../lib/bridge";
+import { blurbFor, canSee, firstAllowed, ownsCase, seesAllQueues } from "../data/permissions";
 import { Avatar, EASE, SPRING, ToastHost, toast } from "./ui";
 
 export default function Layout() {
@@ -26,7 +27,7 @@ export default function Layout() {
   const nav = useNavigate();
 
   const overdueCases = cases.filter(
-    (c) => (clinicId === "all" || c.clinicId === clinicId) && QUEUES.some((q) => q.match(c, now)) && slaState(c.dueAt, now) === "breached",
+    (c) => (clinicId === "all" || c.clinicId === clinicId) && (seesAllQueues(persona) || ownsCase(persona, c)) && QUEUES.some((q) => q.match(c, now)) && slaState(c.dueAt, now) === "breached",
   );
   const overdue = overdueCases.length;
 
@@ -66,7 +67,7 @@ export default function Layout() {
             <span className="font-[var(--font-display)] text-sm font-semibold text-[var(--primary)]">Claims workspace</span>
           </div>
           <nav className="flex-1 space-y-1">
-            {NAV.map(({ path, label, icon: Icon }) => {
+            {NAV.filter((n) => canSee(persona, n.path)).map(({ path, label, icon: Icon }) => {
               const active = path === "/" ? loc.pathname === "/" : loc.pathname.startsWith(path);
               return (
                 <NavLink
@@ -91,6 +92,10 @@ export default function Layout() {
               );
             })}
           </nav>
+          <div className="mx-2 mb-2 rounded-2xl bg-[var(--primary-soft)] p-3 text-[11px] leading-relaxed">
+            <div className="font-semibold text-[var(--primary)]">{staffById(persona.userId)?.name} · {persona.label}</div>
+            <div className="mt-0.5 text-[var(--muted-foreground)]">{blurbFor(persona)}</div>
+          </div>
           <div className="mx-2 mb-1 rounded-2xl bg-[var(--muted)] p-3 text-[11px] leading-relaxed text-[var(--muted-foreground)]">
             Prototype · demo data only. Changes stay in this browser.
           </div>
@@ -227,7 +232,7 @@ export default function Layout() {
               transition={{ duration: 0.3, ease: EASE }}
               className="pb-8"
             >
-              <Outlet />
+              {canSee(persona, loc.pathname) ? <Outlet /> : <Navigate to={firstAllowed(persona)} replace />}
             </motion.div>
           </main>
         </div>

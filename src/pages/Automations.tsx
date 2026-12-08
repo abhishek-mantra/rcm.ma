@@ -2,6 +2,8 @@ import { useMemo, useState } from "react";
 import clsx from "clsx";
 import { motion } from "motion/react";
 import { ArrowUpRight, RotateCcw } from "lucide-react";
+import { useApp } from "../context";
+import { canTuneAutomations } from "../data/permissions";
 import { useCases } from "../data/store";
 import { Bar, Button, Card, Chip, CountUp, PageHeader, Reveal, Segmented, SPRING, Tile, toast, useLocalState, type Tone } from "../components/ui";
 
@@ -62,6 +64,8 @@ export default function Automations() {
   const [stepLevels, setStepLevels] = useLocalState<Record<string, Level>>("rcm_ma_auto_steps_v1", {});
   const [intLevels, setIntLevels] = useLocalState<Record<string, Level>>("rcm_ma_auto_integrations_v1", {});
   const [view, setView] = useState<"steps" | "integrations">("steps");
+  const { persona } = useApp();
+  const editable = canTuneAutomations(persona);
 
   const stepLabelToKey = Object.fromEntries(STEPS.map((s) => [s.label, s.key]));
 
@@ -120,7 +124,9 @@ export default function Automations() {
   };
 
   return (
+    <fieldset disabled={!editable} className="contents">
     <div className="mx-auto max-w-6xl space-y-6">
+      {!editable && <div className="rounded-2xl bg-[var(--muted)] px-5 py-3 text-sm text-[var(--muted-foreground)]"><Chip>View only</Chip> Only the team lead can tune automations.</div>}
       <Reveal>
         <PageHeader
           title="Automations"
@@ -233,5 +239,6 @@ export default function Automations() {
 
       <p className="text-xs text-[var(--muted-foreground)]">Minutes and frequencies are prototype estimates, to be replaced with measured time once the team is working real cases. "Seen in cases" counts real events in the current data.</p>
     </div>
+    </fieldset>
   );
 }

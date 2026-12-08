@@ -1,6 +1,8 @@
 import { useMemo, useState } from "react";
 import { useSearchParams } from "react-router";
 import { ChevronRight, FileCheck2, Phone, Plus, Search, Trash2 } from "lucide-react";
+import { useApp } from "../context";
+import { canEditPayers } from "../data/permissions";
 import { useCases } from "../data/store";
 import { PAYERS } from "../data/refdata";
 import { PLAYBOOKS } from "../data/playbooks";
@@ -17,6 +19,8 @@ export default function Payers() {
   const [q, setQ] = useState("");
   const [notes, setNotes] = useLocalState<Notes>("rcm_ma_payer_notes_v1", {});
   const [draft, setDraft] = useState("");
+  const { persona } = useApp();
+  const editable = canEditPayers(persona);
 
   const selected = PAYERS.find((p) => p.id === params.get("p")) ?? null;
   const close = () => setParams({});
@@ -157,18 +161,20 @@ export default function Payers() {
               </section>
 
               <section>
-                <h3 className="mb-1.5 text-sm font-semibold">Team notes</h3>
+                <h3 className="mb-1.5 flex items-center gap-2 text-sm font-semibold">Team notes {!editable && <Chip>View only</Chip>}</h3>
                 <ul className="space-y-1.5">
                   {mine.map((n, idx) => (
                     <li key={`${idx}-${n}`} className="flex items-start justify-between gap-3 rounded-2xl bg-[var(--muted)] px-3 py-2 text-sm">
                       <span>{n}</span>
-                      <button aria-label="Remove note" onClick={() => saveNotes(p.id, mine.filter((_, j) => j !== idx), "Note removed")} className="cursor-pointer text-[var(--muted-foreground)] hover:text-[var(--danger)]">
-                        <Trash2 className="h-4 w-4" />
-                      </button>
+                      {editable && (
+                        <button aria-label="Remove note" onClick={() => saveNotes(p.id, mine.filter((_, j) => j !== idx), "Note removed")} className="cursor-pointer text-[var(--muted-foreground)] hover:text-[var(--danger)]">
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      )}
                     </li>
                   ))}
                 </ul>
-                <div className="mt-2 flex gap-2">
+                {editable && <div className="mt-2 flex gap-2">
                   <input className="field flex-1" placeholder="Add a team note" value={draft} onChange={(e) => setDraft(e.target.value)} />
                   <Button
                     variant="primary"
@@ -180,7 +186,7 @@ export default function Payers() {
                   >
                     <Plus className="h-4 w-4" /> Add note
                   </Button>
-                </div>
+                </div>}
               </section>
             </div>
           </Modal>

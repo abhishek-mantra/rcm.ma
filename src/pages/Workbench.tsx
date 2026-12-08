@@ -7,6 +7,7 @@ import { useApp } from "../context";
 import { useNow } from "../lib/useNow";
 import { assignCases, runAction, useCase } from "../data/store";
 import { ACTIONS, blockedReason, primaryAction, type ActionKey } from "../data/actions";
+import { actionBlock, canAssign, ownsCase } from "../data/permissions";
 import { STAGE_LABEL } from "../data/queues";
 import { clinicById, payerById, staffById, WORKERS } from "../data/refdata";
 import type { ChecklistItem, ClaimCase, StageKey } from "../data/types";
@@ -177,6 +178,24 @@ export default function Workbench() {
     return a && !blockedReason(c, ACTIONS.find((x) => x.key === a)!) ? a : null;
   };
 
+  const ownerName = c.assignedTo ? staffById(c.assignedTo)?.name ?? "someone else" : null;
+  const lead = canAssign(persona);
+  /** Why the current viewer cannot do this, with a clear sentence for the sticky bar. */
+  const roleWhy = (key: ActionKey) => actionBlock(persona, c, key);
+  const stickyWhy = (key: ActionKey): string | null => {
+    if (!roleWhy(key)) return null;
+    if (!c.assignedTo && (persona.id === "exec" || persona.id === "tpa")) return "Not assigned yet. The team lead needs to assign this case.";
+    if (c.assignedTo && !ownsCase(persona, c) && persona.id !== "am") return `Assigned to ${ownerName}. Only the team lead can reassign.`;
+    return roleWhy(key);
+  };
+  const cantAct = ACTIONS.every((a) => a.key === "simulate_clinic" || roleWhy(a.key));
+  /** Marking a document received follows case ownership for exec/tpa. */
+  const receiveWhy: string | null =
+    lead || persona.id === "am" ? null : !c.assignedTo ? "Not assigned yet. The team lead assigns cases" : !ownsCase(persona, c) ? `Assigned to ${ownerName}` : null;
+  const nextWhy = next ? stickyWhy(next.key) : null;
+  const canActOnCase =!cantAct || lead;
+  const viewOnly = !canActOnCase;
+
   return (
     <div className="mx-auto max-w-7xl space-y-5">
       <Link to="/queues" className="inline-flex items-center gap-1 text-sm text-[var(--muted-foreground)] hover:text-[var(--foreground)]">
@@ -211,20 +230,42 @@ export default function Workbench() {
                 <CountUp value={c.amount} format={(n) => fmtMoney(Math.round(n), cur)} />
               </div>
             </div>
-            <label className="text-xs text-[var(--muted-foreground)]">
-              Assigned to
-              <select className="field mt-1 !w-44" value={c.assignedTo ?? ""} onChange={(e) => assign(e.target.value || null)}>
-                <option value="">Unassigned</option>
-                {WORKERS.map((w) => (
-                  <option key={w.id} value={w.id}>
-                    {w.name}
-                  </option>
-                ))}
-              </select>
-            </label>
+            {lead ? (
+              <label className="text-xs text-[var(--muted-foreground)]">
+                Assigned to
+                <select className="field mt-1 !w-44" value={c.assignedTo ?? ""} onChange={(e) => assign(e.target.value || null)}>
+                  <option value="">Unassigned</option>
+                  {WORKERS.map((w) => (
+                    <option key={w.id} value={w.id}>
+                      {w.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : (
+              <div className="text-xs text-[var(--muted-foreground)]">
+                Assigned to
+                <div className="mt-1.5">
+                  {ownerName ? (
+                    <span className="inline-flex items-center gap-2 rounded-full bg-[var(--muted)] py-1 pl-1 pr-3 text-sm font-medium text-[var(--foreground)]">
+                      <Avatar name={ownerName} size={24} />
+                      {ownerName}
+                    </span>
+                  ) : (
+                    <span className="text-sm">Unassigned</span>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
         </div>
       </Reveal>
+
+      {viewOnly && (
+        <div className="rounded-2xl bg-[var(--muted)] px-5 py-3 text-sm text-[var(--muted-foreground)]">
+          You're viewing this case. {ownerName ? `It is assigned to ${ownerName}.` : "It is not assigned yet. The team lead assigns cases."}
+        </div>
+      )}
 
       <Reveal i={1}>
         <Stepper c={c} />
@@ -294,12 +335,22 @@ export default function Workbench() {
                       </motion.span>
                       <span className={clsx("flex-1", !i.done && "text-[var(--warning)]")}>{i.label}</span>
                       {recv && (
-                        <button onClick={() => receive(i)} className="cursor-pointer rounded-full bg-[var(--primary-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--primary)] hover:bg-[var(--primary)] hover:text-white">
+                        <button
+                          disabled={!!receiveWhy}
+                          title={receiveWhy ?? undefined}
+                          onClick={() => receive(i)}
+                          className="cursor-pointer rounded-full bg-[var(--primary-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--primary)] hover:bg-[var(--primary)] hover:text-white disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-[var(--primary-soft)] disabled:hover:text-[var(--primary)]"
+                        >
                           Received
                         </button>
                       )}
                       {a && (
-                        <button onClick={() => openAction(a)} className="cursor-pointer rounded-full bg-[var(--primary-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--primary)] hover:bg-[var(--primary)] hover:text-white">
+                        <button
+                          disabled={!!roleWhy(a)}
+                          title={roleWhy(a) ?? undefined}
+                          onClick={() => openAction(a)}
+                          className="cursor-pointer rounded-full bg-[var(--primary-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--primary)] hover:bg-[var(--primary)] hover:text-white disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-[var(--primary-soft)] disabled:hover:text-[var(--primary)]"
+                        >
                           {a === "verify" ? "Verify" : "Request"}
                         </button>
                       )}
@@ -375,7 +426,7 @@ export default function Workbench() {
                         <span className="flex items-center gap-2">
                           {d.done ? <Chip tone="green">Received</Chip> : <Chip tone="amber">Missing</Chip>}
                           {canReceive(d) && (
-                            <Button size="sm" onClick={() => receive(d)}>
+                            <Button size="sm" disabled={!!receiveWhy} title={receiveWhy ?? undefined} onClick={() => receive(d)}>
                               Mark received
                             </Button>
                           )}
@@ -392,7 +443,7 @@ export default function Workbench() {
                       <span className="flex items-center gap-2">
                         {c.packBuilt ? <Chip tone="green">Built</Chip> : <Chip>Not built</Chip>}
                         {!c.packBuilt && c.stage === "ready_to_submit" && (
-                          <Button size="sm" variant="primary" onClick={() => openAction("build_pack")}>
+                          <Button size="sm" variant="primary" disabled={!!roleWhy("build_pack")} title={roleWhy("build_pack") ?? undefined} onClick={() => openAction("build_pack")}>
                             Build pack
                           </Button>
                         )}
@@ -493,7 +544,7 @@ export default function Workbench() {
             <Card title="All actions" subtitle="Only steps valid at this stage are enabled">
               <ul className="space-y-1.5">
                 {ACTIONS.map((a) => {
-                  const why = blockedReason(c, a);
+                  const why = blockedReason(c, a) ?? roleWhy(a.key);
                   return (
                     <li key={a.key}>
                       <button
@@ -544,9 +595,12 @@ export default function Workbench() {
             </motion.div>
           </AnimatePresence>
           {next && nextDef && (
-            <Button variant="primary" onClick={() => openAction(next.key)}>
-              {nextDef.label}
-            </Button>
+            <div className="flex items-center gap-3">
+              {nextWhy && <span className="max-w-xs text-xs text-[var(--muted-foreground)]">{nextWhy}</span>}
+              <Button variant="primary" disabled={!!nextWhy} title={nextWhy ?? undefined} onClick={() => openAction(next.key)}>
+                {nextDef.label}
+              </Button>
+            </div>
           )}
         </div>
       </div>
