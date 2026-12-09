@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { Link } from "react-router";
-import { Building2, Check, ChevronRight, Plus, Trash2 } from "lucide-react";
+import { Building2, Check, ExternalLink, Trash2 } from "lucide-react";
 import clsx from "clsx";
 import { useApp } from "../context";
 import { canEditClinics } from "../data/permissions";
@@ -8,7 +8,11 @@ import { useCases } from "../data/store";
 import { CLINICS, payerById } from "../data/refdata";
 import { CLINIC_PROFILES } from "../data/playbooks";
 import { fmtMoney } from "../lib/format";
-import { Bar, Button, Chip, CountUp, Modal, PageHeader, Reveal, Tile, toast, useLocalState } from "../components/ui";
+import { useLocalState } from "../components/ui";
+import {
+  Badge, DrawerCancelButton, DrawerSaveButton, DrawerShell, FIELD_LABEL, INPUT_BOX, INPUT_TEXT, MetricCapsuleRow, PageHeader, PageTopBar, SectionCard, TableComponent, toast,
+  type TableColumn,
+} from "../kit";
 
 const pct = (n: number, d: number) => (d ? Math.round((n / d) * 100) : null);
 
@@ -30,15 +34,27 @@ const base = (id: string): Override => {
   };
 };
 
+interface Row {
+  id: string;
+  clinic: (typeof CLINICS)[number];
+  open: number;
+  total: number;
+  waiting: number;
+  avg: number | null;
+  outstanding: number;
+  rejection: number | null;
+}
+
 export default function Clinics() {
   const all = useCases();
   const [ov, setOv] = useLocalState<Overrides>("rcm_ma_clinics_v1", {});
   const [openId, setOpenId] = useState<string | null>(null);
+  const [q, setQ] = useState("");
   const { persona } = useApp();
 
   const get = (id: string): Override => ov[id] ?? base(id);
 
-  const rows = useMemo(
+  const rows: Row[] = useMemo(
     () =>
       CLINICS.map((clinic) => {
         const mine = all.filter((c) => c.clinicId === clinic.id);
@@ -48,235 +64,202 @@ export default function Clinics() {
         const avg = paid.length ? paid.reduce((s, c) => s + c.decision!.daysToSettle, 0) / paid.length : null;
         const waiting = mine.filter((c) => c.stage === "waiting_clinic");
         const outstanding = open.reduce((s, c) => s + c.amount, 0);
-        return { clinic, open, waiting, avg, outstanding, rejection: pct(decided.length - paid.length, decided.length), total: mine.length };
+        return { id: clinic.id, clinic, open: open.length, total: mine.length, waiting: waiting.length, avg, outstanding, rejection: pct(decided.length - paid.length, decided.length) };
       }),
     [all],
   );
 
   const totals = {
-    open: rows.reduce((n, r) => n + r.open.length, 0),
-    waiting: rows.reduce((n, r) => n + r.waiting.length, 0),
+    open: rows.reduce((n, r) => n + r.open, 0),
+    waiting: rows.reduce((n, r) => n + r.waiting, 0),
     pending: CLINICS.reduce((n, c) => n + Object.values(get(c.id).done).filter((d) => !d).length, 0),
   };
 
+  const list = rows.filter((r) => `${r.clinic.name} ${r.clinic.country}`.toLowerCase().includes(q.trim().toLowerCase()));
   const update = (id: string, patch: Partial<Override>) => setOv({ ...ov, [id]: { ...get(id), ...patch } });
 
+  const columns: TableColumn<Row>[] = [
+    { id: "name", header: "Clinic", render: (r) => <span className="font-semibold text-[#1E293B]">{r.clinic.name}</span> },
+    { id: "country", header: "Country", render: (r) => <span>{r.clinic.country}</span> },
+    { id: "open", header: "Open cases", render: (r) => <span className="tabular-nums">{r.open}<span className="text-slate-400"> / {r.total}</span></span> },
+    { id: "waiting", header: "Waiting on clinic", render: (r) => (r.waiting ? <Badge tone="amber">{r.waiting}</Badge> : <span className="text-slate-400">0</span>) },
+    { id: "rejection", header: "Rejection rate", render: (r) => <span className="font-mono">{r.rejection === null ? "—" : `${r.rejection}%`}</span> },
+    { id: "avg", header: "Avg days to settle", render: (r) => <span className="font-mono">{r.avg === null ? "—" : r.avg.toFixed(1)}</span> },
+    {
+      id: "onboarding",
+      header: "Onboarding",
+      render: (r) => {
+        const steps = Object.values(get(r.id).done);
+        const done = steps.filter(Boolean).length;
+        return <Badge tone={done === steps.length ? "green" : "amber"} dot>{done}/{steps.length}</Badge>;
+      },
+    },
+  ];
+
+  const selected = rows.find((r) => r.id === openId) ?? null;
+
   return (
-    <div className="mx-auto max-w-6xl space-y-6">
-      <Reveal>
+    <div className="min-h-screen bg-[#fafafa]">
+      <div className="px-10 sm:px-12 py-8 w-full space-y-7">
         <PageHeader title="Clinics" subtitle="The clinics we serve, how they are doing, and where onboarding stands. Clinics never log in here; they work in MA." />
-      </Reveal>
-
-      <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
-        <Tile i={1} label="Clinics served" accent="var(--primary)"><CountUp value={CLINICS.length} className="text-3xl font-semibold" /></Tile>
-        <Tile i={2} label="Open cases"><CountUp value={totals.open} className="text-3xl font-semibold" /></Tile>
-        <Tile i={3} label="Waiting on clinics" accent="var(--warning)"><CountUp value={totals.waiting} className="text-3xl font-semibold text-[var(--warning)]" /></Tile>
-        <Tile i={4} label="Onboarding steps left"><CountUp value={totals.pending} className="text-3xl font-semibold" /></Tile>
-      </div>
-
-      <div className="grid gap-5 lg:grid-cols-2">
-        {rows.map(({ clinic, open, waiting, avg, outstanding, rejection, total }, i) => {
-          const cur = get(clinic.id);
-          const steps = Object.values(cur.done);
-          const done = steps.filter(Boolean).length;
-          const full = done === steps.length;
-          return (
-            <Reveal key={clinic.id} i={i + 5}>
-              <button onClick={() => setOpenId(clinic.id)} className="glass lift block w-full cursor-pointer rounded-3xl p-6 text-left">
-                <div className="flex items-start justify-between gap-3">
-                  <div className="flex items-center gap-3">
-                    <span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-[var(--primary-soft)] text-[var(--primary)]"><Building2 className="h-5 w-5" /></span>
-                    <div>
-                      <h2 className="text-lg font-semibold">{clinic.name}</h2>
-                      <p className="text-xs text-[var(--muted-foreground)]">{clinic.country} · {clinic.currency}</p>
-                    </div>
-                  </div>
-                  <Chip tone={full ? "green" : "amber"} dot>{full ? "Fully onboarded" : `Onboarding ${done}/${steps.length}`}</Chip>
-                </div>
-
-                <div className="mt-5 grid grid-cols-2 gap-x-6 gap-y-4 sm:grid-cols-4">
-                  <Metric label="Open cases" value={<>{open.length}<span className="ml-1 text-xs font-normal text-[var(--muted-foreground)]">of {total}</span></>} />
-                  <Metric label="Waiting on clinic" value={<span className={waiting.length ? "text-[var(--warning)]" : ""}>{waiting.length}</span>} />
-                  <Metric label="Rejection rate" value={rejection === null ? "—" : `${rejection}%`} />
-                  <Metric label="Avg days to settle" value={avg === null ? "—" : avg.toFixed(1)} />
-                </div>
-
-                <div className="mt-5">
-                  <div className="mb-1.5 flex justify-between text-xs text-[var(--muted-foreground)]">
-                    <span>Onboarding</span>
-                    <span>{Math.round((done / steps.length) * 100)}%</span>
-                  </div>
-                  <Bar pct={(done / steps.length) * 100} tone={full ? "var(--success)" : "var(--primary)"} delay={0.2} />
-                </div>
-
-                <div className="mt-4 flex items-center justify-between">
-                  <div>
-                    <div className="text-xs text-[var(--muted-foreground)]">Claimed, still open</div>
-                    <div className="font-semibold">{fmtMoney(outstanding, clinic.currency, true)}</div>
-                  </div>
-                  <span className="inline-flex items-center gap-1 text-sm font-medium text-[var(--primary)]">Details <ChevronRight className="h-4 w-4" /></span>
-                </div>
-              </button>
-            </Reveal>
-          );
-        })}
-      </div>
-
-      {rows.map(({ clinic, open, waiting, outstanding }) => (
-        <ClinicModal
-          key={clinic.id}
-          open={openId === clinic.id}
-          onClose={() => setOpenId(null)}
-          clinicId={clinic.id}
-          name={clinic.name}
-          openCount={open.length}
-          waitingCount={waiting.length}
-          outstanding={fmtMoney(outstanding, clinic.currency, true)}
-          value={get(clinic.id)}
-          readOnly={!canEditClinics(persona)}
-          onSave={(patch, msg) => {
-            update(clinic.id, patch);
-            toast(msg);
-          }}
+        <MetricCapsuleRow
+          items={[
+            { label: "Clinics served", value: CLINICS.length },
+            { label: "Open cases", value: totals.open },
+            { label: "Waiting on clinics", value: totals.waiting, valueColor: totals.waiting ? "#b45309" : undefined },
+            { label: "Onboarding steps left", value: totals.pending },
+          ]}
         />
-      ))}
+        <div>
+          <PageTopBar isBottomPanelAttached searchQuery={q} onSearchChange={setQ} searchPlaceholder="Search clinics, countries" resultsCount={list.length} />
+          <TableComponent<Row>
+            className="border-t-0"
+            data={list}
+            columns={columns}
+            enableSelection={false}
+            onRowClick={(r) => setOpenId(r.id)}
+            rowClassName={(r) => (r.id === openId ? "bg-[#E8F0FE]" : "")}
+            emptyMessage="No clinics match your search."
+          />
+        </div>
+        {selected && (
+          <ClinicDrawer
+            key={selected.id}
+            row={selected}
+            value={get(selected.id)}
+            readOnly={!canEditClinics(persona)}
+            onClose={() => setOpenId(null)}
+            onSave={(patch, msg) => {
+              update(selected.id, patch);
+              toast(msg);
+            }}
+          />
+        )}
+      </div>
     </div>
   );
 }
 
-function Metric({ label, value }: { label: string; value: React.ReactNode }) {
-  return (
-    <div>
-      <div className="text-xs text-[var(--muted-foreground)]">{label}</div>
-      <div className="text-xl font-semibold font-[var(--font-display)]">{value}</div>
-    </div>
-  );
-}
-
-function ClinicModal({
-  open,
-  onClose,
-  clinicId,
-  name,
-  openCount,
-  waitingCount,
-  outstanding,
-  value,
-  readOnly,
-  onSave,
-}: {
-  readOnly: boolean;
-  open: boolean;
-  onClose: () => void;
-  clinicId: string;
-  name: string;
-  openCount: number;
-  waitingCount: number;
-  outstanding: string;
-  value: Override;
-  onSave: (patch: Partial<Override>, msg: string) => void;
-}) {
-  const profile = CLINIC_PROFILES[clinicId];
+function ClinicDrawer({ row, value, readOnly, onClose, onSave }: { row: Row; value: Override; readOnly: boolean; onClose: () => void; onSave: (patch: Partial<Override>, msg: string) => void }) {
+  const profile = CLINIC_PROFILES[row.id];
   const [fee, setFee] = useState(value.feeModel);
   const [contact, setContact] = useState(value.contact);
   const [newNote, setNewNote] = useState("");
   const steps = Object.entries(value.done);
   const done = steps.filter(([, d]) => d).length;
+  const dirty = fee !== value.feeModel || contact !== value.contact;
 
   return (
-    <Modal
-      open={open}
+    <DrawerShell
+      isOpen
       onClose={onClose}
-      title={name}
-      subtitle={`${openCount} open cases · ${outstanding} still open`}
-      width={680}
-      footer={
+      icon={<Building2 className="w-4 h-4" />}
+      title={row.clinic.name}
+      subtitle={`${row.clinic.country} · ${row.open} open cases · ${fmtMoney(row.outstanding, row.clinic.currency, true)} still open`}
+      headerRight={
         <>
-          <Link to={`/claims?clinic=${clinicId}`} onClick={onClose}><Button>View this clinic's cases</Button></Link>
-          {waitingCount > 0 && <Link to="/queues?q=clinic" onClick={onClose}><Button>{waitingCount} waiting on clinic</Button></Link>}
-          <Button variant="primary" onClick={onClose}>Done</Button>
+          {readOnly && <Badge tone="gray">View only</Badge>}
+          <Badge tone={done === steps.length ? "green" : "amber"} dot>Onboarding {done}/{steps.length}</Badge>
+          {!readOnly && dirty && (
+            <>
+              <DrawerCancelButton onClick={() => { setFee(value.feeModel); setContact(value.contact); }} />
+              <DrawerSaveButton onClick={() => onSave({ feeModel: fee.trim(), contact: contact.trim() }, "Contract details saved")} />
+            </>
+          )}
         </>
       }
     >
-      <div className="space-y-6">
-        <section>
-          <div className="mb-2 flex items-center justify-between">
-            <h3 className="text-sm font-semibold">Onboarding checklist</h3>
-            <span className="flex items-center gap-2 text-xs text-[var(--muted-foreground)]">{readOnly && <Chip>View only</Chip>}{done}/{steps.length} done</span>
+      <SectionCard
+        title="Cases"
+        actions={
+          <Link to={`/claims?clinic=${row.id}`} onClick={onClose} className="text-xs font-semibold text-[#1456f0] hover:underline flex items-center gap-1">
+            View cases <ExternalLink className="w-3 h-3" />
+          </Link>
+        }
+      >
+        <div className="grid grid-cols-4 gap-3 text-xs">
+          {[["Open", String(row.open)], ["Waiting on clinic", String(row.waiting)], ["Rejection rate", row.rejection === null ? "—" : `${row.rejection}%`], ["Avg days to settle", row.avg === null ? "—" : row.avg.toFixed(1)]].map(([k, v]) => (
+            <div key={k}>
+              <div className={FIELD_LABEL}>{k}</div>
+              <div className="text-sm font-semibold text-[#1E293B] font-mono">{v}</div>
+            </div>
+          ))}
+        </div>
+      </SectionCard>
+
+      <SectionCard title="Onboarding checklist" actions={<span className="text-[11px] text-slate-400">{done}/{steps.length} done</span>}>
+        <ul className="space-y-1.5">
+          {steps.map(([step, d]) => (
+            <li key={step}>
+              <button
+                type="button"
+                disabled={readOnly}
+                onClick={() => onSave({ done: { ...value.done, [step]: !d } }, d ? `Reopened: ${step}` : `Ticked: ${step}`)}
+                className="flex w-full items-center gap-3 rounded-xl border border-[#E2E8F0] px-3 py-2 text-left text-xs cursor-pointer enabled:hover:bg-[#F1F5F9] disabled:cursor-default"
+              >
+                <span className={clsx("flex h-4 w-4 items-center justify-center rounded border", d ? "border-emerald-500 bg-emerald-500 text-white" : "border-slate-300 bg-white")}>{d && <Check className="h-3 w-3" />}</span>
+                <span className={d ? "text-slate-400 line-through" : "font-medium text-[#1E293B]"}>{step}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      </SectionCard>
+
+      <SectionCard title="Contract & contacts">
+        <div className="grid grid-cols-1 gap-4">
+          <div>
+            <label className={FIELD_LABEL}>Fee model</label>
+            <div className={INPUT_BOX}><input className={INPUT_TEXT} value={fee} disabled={readOnly} onChange={(e) => setFee(e.target.value)} /></div>
           </div>
-          <ul className="space-y-1.5">
-            {steps.map(([step, d]) => (
-              <li key={step}>
-                <button
-                  disabled={readOnly}
-                  onClick={() => onSave({ done: { ...value.done, [step]: !d } }, d ? `Reopened: ${step}` : `Ticked: ${step}`)}
-                  className="flex w-full cursor-pointer items-center disabled:cursor-default disabled:hover:bg-[var(--muted)] gap-3 rounded-2xl bg-[var(--muted)] px-3 py-2.5 text-left text-sm transition hover:bg-[var(--primary-soft)]"
-                >
-                  <span className={clsx("flex h-5 w-5 items-center justify-center rounded-full border", d ? "border-emerald-500 bg-emerald-500 text-white" : "border-[var(--warning)] bg-white")}>
-                    {d && <Check className="h-3 w-3" />}
-                  </span>
-                  <span className={d ? "text-[var(--muted-foreground)] line-through" : "font-medium"}>{step}</span>
+          <div>
+            <label className={FIELD_LABEL}>Main contact</label>
+            <div className={INPUT_BOX}><input className={INPUT_TEXT} value={contact} disabled={readOnly} onChange={(e) => setContact(e.target.value)} /></div>
+          </div>
+        </div>
+      </SectionCard>
+
+      <SectionCard title="Payers enrolled">
+        <div className="flex flex-wrap gap-1.5">
+          {profile.payerIds.map((id) => (
+            <Link key={id} to={`/payers?p=${id}`} onClick={onClose}><Badge tone="blue">{payerById(id).name}</Badge></Link>
+          ))}
+        </div>
+      </SectionCard>
+
+      <SectionCard title="Notes">
+        <ul className="space-y-1.5">
+          {value.notes.map((n, idx) => (
+            <li key={`${idx}-${n}`} className="flex items-start justify-between gap-3 rounded-xl bg-slate-50 px-3 py-2 text-xs text-[#1E293B]">
+              <span>{n}</span>
+              {!readOnly && (
+                <button type="button" aria-label="Remove note" onClick={() => onSave({ notes: value.notes.filter((_, j) => j !== idx) }, "Note removed")} className="cursor-pointer text-slate-400 hover:text-red-600">
+                  <Trash2 className="h-3.5 w-3.5" />
                 </button>
-              </li>
-            ))}
-          </ul>
-        </section>
-
-        <section>
-          <h3 className="mb-2 text-sm font-semibold">Enrolled with</h3>
-          <div className="flex flex-wrap gap-1.5">
-            {profile.payerIds.map((id) => (
-              <Link key={id} to={`/payers?p=${id}`} onClick={onClose}><Chip tone="blue">{payerById(id).name}</Chip></Link>
-            ))}
+              )}
+            </li>
+          ))}
+          {value.notes.length === 0 && <li className="text-xs text-slate-400">No notes yet.</li>}
+        </ul>
+        {!readOnly && (
+          <div className="mt-3 flex gap-2">
+            <div className={clsx(INPUT_BOX, "flex-1")}>
+              <input
+                className={INPUT_TEXT}
+                placeholder="Add a note"
+                value={newNote}
+                onChange={(e) => setNewNote(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && newNote.trim()) {
+                    onSave({ notes: [...value.notes, newNote.trim()] }, "Note added");
+                    setNewNote("");
+                  }
+                }}
+              />
+            </div>
+            <DrawerSaveButton disabled={!newNote.trim()} onClick={() => { onSave({ notes: [...value.notes, newNote.trim()] }, "Note added"); setNewNote(""); }}>Add</DrawerSaveButton>
           </div>
-        </section>
-
-        <section className="space-y-3">
-          <h3 className="text-sm font-semibold">Contract and account</h3>
-          <label className="block text-xs text-[var(--muted-foreground)]">
-            Fee model
-            <input className="field mt-1 w-full" value={fee} disabled={readOnly} onChange={(e) => setFee(e.target.value)} />
-          </label>
-          <label className="block text-xs text-[var(--muted-foreground)]">
-            Main contact
-            <input className="field mt-1 w-full" value={contact} disabled={readOnly} onChange={(e) => setContact(e.target.value)} />
-          </label>
-          {!readOnly && (
-            <Button size="sm" variant="primary" disabled={fee === value.feeModel && contact === value.contact} onClick={() => onSave({ feeModel: fee.trim(), contact: contact.trim() }, "Contract details saved")}>
-              Save details
-            </Button>
-          )}
-        </section>
-
-        <section>
-          <h3 className="mb-2 text-sm font-semibold">Notes</h3>
-          <ul className="space-y-1.5">
-            {value.notes.map((n, idx) => (
-              <li key={`${idx}-${n}`} className="flex items-start justify-between gap-3 rounded-2xl bg-[var(--muted)] px-3 py-2 text-sm">
-                <span>{n}</span>
-                {!readOnly && (
-                  <button aria-label="Remove note" onClick={() => onSave({ notes: value.notes.filter((_, j) => j !== idx) }, "Note removed")} className="cursor-pointer text-[var(--muted-foreground)] hover:text-[var(--danger)]">
-                    <Trash2 className="h-4 w-4" />
-                  </button>
-                )}
-              </li>
-            ))}
-          </ul>
-          {!readOnly && <div className="mt-2 flex gap-2">
-            <input className="field flex-1" placeholder="Add a note" value={newNote} onChange={(e) => setNewNote(e.target.value)} />
-            <Button
-              variant="primary"
-              disabled={!newNote.trim()}
-              onClick={() => {
-                onSave({ notes: [...value.notes, newNote.trim()] }, "Note added");
-                setNewNote("");
-              }}
-            >
-              <Plus className="h-4 w-4" /> Add
-            </Button>
-          </div>}
-        </section>
-      </div>
-    </Modal>
+        )}
+      </SectionCard>
+    </DrawerShell>
   );
 }

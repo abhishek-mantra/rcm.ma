@@ -120,6 +120,12 @@ export function assignCases(ids: string[], staffId: string | null) {
   emit();
 }
 
+/** Edit basic case details from the claim drawer (policy no., service, amount). */
+export function updateCase(id: string, patch: Partial<Pick<ClaimCase, "policyNo" | "service" | "amount">>) {
+  state = { ...state, cases: state.cases.map((c) => (c.id === id ? { ...c, ...patch } : c)) };
+  emit();
+}
+
 export function runAction(id: string, key: ActionKey, payload: Payload, actor: string) {
   const now = Date.now();
   state = { ...state, cases: state.cases.map((c) => (c.id === id ? applyAction(c, key, payload, now, actor) : c)) };

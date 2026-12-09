@@ -1,6 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router";
-import { motion } from "motion/react";
 import { Download } from "lucide-react";
 import { useApp } from "../context";
 import { useCases } from "../data/store";
@@ -9,7 +8,8 @@ import { STAGE_LABEL } from "../data/queues";
 import { CLINICS, PAYERS, WORKERS } from "../data/refdata";
 import type { ClaimCase, StageKey } from "../data/types";
 import { sumByCurrency } from "../lib/format";
-import { Bar, Button, Card, CountUp, EASE, EmptyState, MoneyLines, PageHeader, Reveal, Segmented, Tile, toast } from "../components/ui";
+import { Bar, Card, EmptyState, MoneyLines, Segmented, Tile } from "../components/ui";
+import { Button, PageHeader, TableComponent, toast } from "../kit";
 
 const DAY = 86_400_000;
 const ratio = (n: number, d: number) => (d ? (n / d) * 100 : 0);
@@ -57,7 +57,6 @@ interface Row {
   label: string;
   sub?: string;
   cols: (string | number)[];
-  bar?: number;
 }
 
 function download(name: string, rows: (string | number)[][]) {
@@ -119,7 +118,7 @@ export default function Reports() {
 
   const statRow = (key: string, label: string, sub: string | undefined, list: ClaimCase[]): Row => {
     const s = statsOf(list);
-    return { key, label, sub, bar: ratio(s.rejected, s.decided), cols: [s.total, s.decided, pct(s.rejected, s.decided), pct(s.firstPass, s.decided), s.avg === null ? "—" : s.avg.toFixed(1)] };
+    return { key, label, sub, cols: [s.total, s.decided, pct(s.rejected, s.decided), pct(s.firstPass, s.decided), s.avg === null ? "—" : s.avg.toFixed(1)] };
   };
 
   const table = useMemo(() => {
@@ -162,44 +161,53 @@ export default function Reports() {
       setClinicSel(clinic === r.key ? "all" : r.key);
       toast(clinic === r.key ? "Showing all clinics" : `Filtered to ${r.label}`, "info");
     } else {
-      toast(`Opening queues for ${r.label}`, "info");
-      nav("/queues");
+      toast(`Opening claims for ${r.label}`, "info");
+      nav(`/claims?who=${r.key}`);
     }
   };
 
+  const resetFilters = () => {
+    setPeriod("all");
+    setPayer("all");
+    setClinicSel("all");
+  };
   const filtersOn = clinic !== "all" || payer !== "all" || period !== "all";
 
+  const columns = table.head.map((h, i) => ({
+    id: `c${i}`,
+    header: h,
+    ...(i > 0 ? { align: "right" as const } : {}),
+    render: (r: Row) =>
+      i === 0 ? (
+        <span className="whitespace-nowrap">
+          <span className="font-medium text-slate-900">{r.label}</span> {r.sub && <span className="text-slate-400">{r.sub}</span>}
+        </span>
+      ) : (
+        <span className="font-mono">{r.cols[i - 1]}</span>
+      ),
+  }));
+
   return (
-    <div className="mx-auto max-w-6xl space-y-6">
-      <Reveal>
+    <div className="min-h-screen bg-[#fafafa]">
+      <div className="px-10 sm:px-12 py-8 w-full space-y-7">
         <PageHeader
           title="Reports"
           subtitle="How the claims business is doing. Rupees and dollars are never added together."
           actions={
             <>
               {filtersOn && (
-                <Button
-                  size="sm"
-                  onClick={() => {
-                    setPeriod("all");
-                    setPayer("all");
-                    setClinicSel("all");
-                    toast("Filters reset", "info");
-                  }}
-                >
+                <Button size="sm" variant="outline" onClick={() => { resetFilters(); toast("Filters reset", "info"); }}>
                   Reset filters
                 </Button>
               )}
-              <Button variant="primary" onClick={exportCsv}>
+              <Button size="sm" onClick={exportCsv}>
                 <Download className="h-4 w-4" /> Export CSV
               </Button>
             </>
           }
         />
-      </Reveal>
 
-      <Reveal i={1}>
-        <div className="glass flex flex-wrap items-center gap-x-6 gap-y-3 rounded-3xl px-5 py-3.5">
+        <div className="flex flex-wrap items-center gap-x-6 gap-y-3 rounded-2xl border border-[#E2E8F0] bg-white px-5 py-3.5 shadow-xs">
           <Filter label="Period">
             <Segmented id="rep-period" size="sm" value={period} onChange={setPeriod} options={[{ value: "30", label: "30 days" }, { value: "90", label: "90 days" }, { value: "all", label: "All time" }]} />
           </Filter>
@@ -209,84 +217,79 @@ export default function Reports() {
           <Filter label="Payer">
             <Segmented id="rep-payer" size="sm" value={payer} onChange={setPayer} options={[{ value: "all", label: "All" }, ...PAYERS.map((p) => ({ value: p.id, label: p.name }))]} />
           </Filter>
-          <span className="ml-auto text-xs text-[var(--muted-foreground)]">{cases.length} claims in view</span>
+          <span className="ml-auto text-xs text-slate-500">{cases.length} claims in view</span>
         </div>
-      </Reveal>
 
-      <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
-        <Tile i={2} accent="var(--primary)" label="Claimed" sub={`${cases.length} claims`}>
-          <MoneyLines totals={claimed} big />
-        </Tile>
-        <Tile i={3} accent="var(--success)" label="Approved by payers" sub={`${overall.decided - overall.rejected} paid`}>
-          <MoneyLines totals={approved} big />
-        </Tile>
-        <Tile i={4} accent="var(--warning)" label="Patient share billed">
-          <MoneyLines totals={patientShare} big />
-        </Tile>
-        <Tile i={5} accent="var(--danger)" label="Rejection rate" sub={`${overall.rejected} of ${overall.decided} decided`}>
-          <span className="text-3xl font-semibold">
-            {overall.decided ? <CountUp value={ratio(overall.rejected, overall.decided)} format={(n) => `${Math.round(n)}%`} /> : "—"}
-          </span>
-        </Tile>
-      </div>
+        <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
+          <Tile label="Claimed" sub={`${cases.length} claims`}>
+            <MoneyLines totals={claimed} big />
+          </Tile>
+          <Tile label="Approved by payers" sub={`${overall.decided - overall.rejected} paid`}>
+            <MoneyLines totals={approved} big />
+          </Tile>
+          <Tile label="Patient share billed">
+            <MoneyLines totals={patientShare} big />
+          </Tile>
+          <Tile label="Rejection rate" sub={`${overall.rejected} of ${overall.decided} decided`}>
+            <span className="text-2xl font-bold text-slate-900">{overall.decided ? `${Math.round(ratio(overall.rejected, overall.decided))}%` : "—"}</span>
+          </Tile>
+        </div>
 
-      <div className="grid gap-6 lg:grid-cols-5">
-        <Reveal i={6} className="lg:col-span-3">
-          <Card title="Where claims are now" subtitle="Tap a stage to open its queue" action={<span className="text-xs text-[var(--muted-foreground)]">{cases.length} claims</span>} className="h-full">
+        <div className="grid gap-6 lg:grid-cols-5">
+          <Card
+            title="Where claims are now"
+            subtitle="Tap a stage to open it in Claims"
+            action={<span className="text-xs text-slate-500">{cases.length} claims</span>}
+            className="h-full lg:col-span-3"
+          >
             <ul className="space-y-0.5">
-              {counts.map(({ s, n }, i) => (
+              {counts.map(({ s, n }) => (
                 <li key={s}>
                   <button
                     onClick={() => {
                       const q = STAGE_QUEUE[s];
                       toast(`${n} claims ${STAGE_LABEL[s].toLowerCase()}`, "info");
-                      nav(q ? `/queues?q=${q}` : "/claims");
+                      nav(q ? `/claims?view=${q}` : `/claims?stage=${s}`);
                     }}
-                    className="flex w-full cursor-pointer items-center gap-3 rounded-2xl px-3 py-1.5 text-sm transition-colors hover:bg-[var(--primary-soft)]"
+                    className="flex w-full cursor-pointer items-center gap-3 rounded-xl px-3 py-1.5 text-xs transition-colors hover:bg-slate-50"
                   >
-                    <span className="w-32 text-left text-[var(--muted-foreground)]">{STAGE_LABEL[s]}</span>
+                    <span className="w-32 text-left text-slate-500">{STAGE_LABEL[s]}</span>
                     <div className="flex-1">
-                      <Bar pct={(n / maxStage) * 100} tone={s === "rejected" ? "var(--danger)" : s === "closed" ? "var(--success)" : "var(--primary)"} delay={i * 0.04} />
+                      <Bar pct={(n / maxStage) * 100} tone={s === "rejected" ? "#dc2626" : s === "closed" ? "#10b981" : "#1E293B"} />
                     </div>
-                    <span className="w-6 text-right font-semibold">{n}</span>
+                    <span className="w-6 text-right font-mono font-semibold text-slate-900">{n}</span>
                   </button>
                 </li>
               ))}
             </ul>
           </Card>
-        </Reveal>
 
-        <Reveal i={7} className="lg:col-span-2">
-          <Card title="Claims raised per week" subtitle="Last 8 weeks, follows clinic and payer" className="h-full">
+          <Card title="Claims raised per week" subtitle="Last 8 weeks, follows clinic and payer" className="h-full lg:col-span-2">
             <svg viewBox="0 0 320 180" className="w-full" role="img" aria-label="Claims raised per week">
               {[0.5, 1].map((f) => (
-                <line key={f} x1="0" x2="320" y1={150 - f * 120} y2={150 - f * 120} stroke="var(--border)" strokeDasharray="3 4" />
+                <line key={f} x1="0" x2="320" y1={150 - f * 120} y2={150 - f * 120} stroke="#E2E8F0" strokeDasharray="3 4" />
               ))}
               {weekly.map((w, i) => {
                 const h = (w.n / maxWeek) * 120;
                 const x = i * 40 + 6;
                 return (
                   <g key={i}>
-                    <motion.rect
+                    <rect
                       x={x}
+                      y={150 - h}
                       width="28"
-                      rx="9"
-                      fill={i === 7 ? "var(--primary)" : "var(--primary-soft)"}
-                      stroke="var(--primary)"
-                      strokeWidth="1"
-                      initial={{ y: 150, height: 0 }}
-                      animate={{ y: 150 - h, height: h }}
-                      transition={{ duration: 0.8, ease: EASE, delay: i * 0.05 }}
-                      whileHover={{ opacity: 0.75 }}
-                      style={{ cursor: "pointer" }}
+                      height={h}
+                      rx="6"
+                      fill={i === 7 ? "#1E293B" : "#CBD5E1"}
+                      className="cursor-pointer hover:opacity-75"
                       onClick={() => toast(`${w.n} claims raised ${w.label === "Now" ? "this week" : `${w.label.slice(1)} weeks ago`}`, "info")}
                     >
                       <title>{`${w.n} claims`}</title>
-                    </motion.rect>
-                    <text x={x + 14} y={150 - h - 6} textAnchor="middle" fontSize="11" fontWeight="600" fill="var(--foreground)">
+                    </rect>
+                    <text x={x + 14} y={150 - h - 6} textAnchor="middle" fontSize="11" fontWeight="600" fill="#1E293B">
                       {w.n}
                     </text>
-                    <text x={x + 14} y="170" textAnchor="middle" fontSize="10" fill="var(--muted-foreground)">
+                    <text x={x + 14} y="170" textAnchor="middle" fontSize="10" fill="#94A3B8">
                       {w.label}
                     </text>
                   </g>
@@ -294,14 +297,14 @@ export default function Reports() {
               })}
             </svg>
           </Card>
-        </Reveal>
-      </div>
+        </div>
 
-      <Reveal i={8}>
-        <Card
-          title="Breakdown"
-          subtitle={view === "team" ? "Actions logged on cases" : "Tap a row to filter the whole report to it"}
-          action={
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-end justify-between gap-3">
+            <div>
+              <h2 className="text-xs font-bold uppercase tracking-wider text-[#1E293B]">Breakdown</h2>
+              <p className="mt-0.5 text-[11px] text-slate-500">{view === "team" ? "Actions logged on cases. Tap a person to open their claims." : "Tap a row to filter the whole report to it"}</p>
+            </div>
             <Segmented
               id="rep-view"
               size="sm"
@@ -313,61 +316,37 @@ export default function Reports() {
                 { value: "team", label: "Team" },
               ]}
             />
-          }
-        >
+          </div>
           {table.rows.length === 0 ? (
-            <EmptyState title="No claims match these filters" hint="Widen the period or reset the clinic and payer filters." action={<Button size="sm" onClick={() => { setPeriod("all"); setPayer("all"); setClinicSel("all"); }}>Reset filters</Button>} />
+            <Card>
+              <EmptyState title="No claims match these filters" hint="Widen the period or reset the clinic and payer filters." action={<Button size="sm" onClick={resetFilters}>Reset filters</Button>} />
+            </Card>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-sm">
-                <thead className="text-left text-xs text-[var(--muted-foreground)]">
-                  <tr>
-                    {table.head.map((h, i) => (
-                      <th key={h} className={i === 0 ? "pb-2 font-medium" : "pb-2 text-right font-medium"}>
-                        {h}
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {table.rows.map((r) => {
-                    const active = (view === "payer" && payer === r.key) || (view === "clinic" && clinic === r.key);
-                    return (
-                      <tr
-                        key={r.key}
-                        onClick={() => onRow(r)}
-                        className={`cursor-pointer border-t border-[var(--border)] transition-colors hover:bg-[var(--primary-soft)] ${active ? "bg-[var(--primary-soft)]" : ""}`}
-                      >
-                        <td className="rounded-l-2xl px-2 py-2.5">
-                          <span className="font-medium">{r.label}</span> {r.sub && <span className="text-xs text-[var(--muted-foreground)]">{r.sub}</span>}
-                          {r.bar !== undefined && (
-                            <div className="mt-1.5 w-40">
-                              <Bar pct={r.bar} tone="var(--danger)" />
-                            </div>
-                          )}
-                        </td>
-                        {r.cols.map((v, i) => (
-                          <td key={i} className="px-2 py-2.5 text-right">
-                            {v}
-                          </td>
-                        ))}
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
+            <TableComponent<Row>
+              key={view}
+              tableId={`reports-${view}`}
+              data={table.rows}
+              columns={columns}
+              getRowId={(r) => r.key}
+              onRowClick={onRow}
+              rowClassName={(r) => ((view === "payer" && payer === r.key) || (view === "clinic" && clinic === r.key) ? "bg-[#E8F0FE]" : "")}
+              enableSelection={false}
+              enableColumnCustomization={false}
+              pagination={false}
+            />
           )}
-        </Card>
-      </Reveal>
+        </div>
+      </div>
     </div>
   );
 }
 
-function Filter({ label, children }: { label: string; children: React.ReactNode }) {
+function Filter({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div className="flex items-center gap-2">
-      <span className="text-xs font-medium text-[var(--muted-foreground)]">{label}</span>
+      <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400" style={{ fontFamily: "Outfit, sans-serif" }}>
+        {label}
+      </span>
       {children}
     </div>
   );

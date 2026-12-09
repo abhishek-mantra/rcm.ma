@@ -1,16 +1,19 @@
 import {
   LayoutDashboard,
-  ListChecks,
   FileStack,
   Building2,
   Landmark,
   BarChart3,
   Zap,
   Settings,
+  SlidersHorizontal,
+  Users,
+  FileText,
   type LucideIcon,
 } from "lucide-react";
 
 export interface NavItem {
+  /** Route path, unique per route. */
   path: string;
   label: string;
   icon: LucideIcon;
@@ -20,6 +23,58 @@ export interface NavItem {
   contents: string[];
 }
 
+/** A sidebar entry. Several entries may point at the same route (e.g. two tabs of /settings). */
+export interface SidebarItem {
+  id: string;
+  label: string;
+  icon: LucideIcon;
+  /** Route path (used for role gating and active state). */
+  path: string;
+  /** Optional query string appended to the link, e.g. "?tab=team". The entry is active only when it matches. */
+  search?: string;
+}
+export interface SidebarSection {
+  id: string;
+  /** Uppercase accordion title, as in MA. */
+  title: string;
+  items: SidebarItem[];
+}
+
+export const SIDEBAR: SidebarSection[] = [
+  {
+    id: "workspace",
+    title: "WORKSPACE",
+    items: [
+      { id: "home", label: "Home", icon: LayoutDashboard, path: "/" },
+      { id: "claims", label: "Claims", icon: FileStack, path: "/claims" },
+      { id: "clinics", label: "Clinics", icon: Building2, path: "/clinics" },
+      { id: "payers", label: "Payers & TPAs", icon: Landmark, path: "/payers" },
+    ],
+  },
+  {
+    id: "revenue",
+    title: "REVENUE & INSIGHTS",
+    items: [{ id: "reports", label: "Reports", icon: BarChart3, path: "/reports" }],
+  },
+  {
+    id: "customizations",
+    title: "CUSTOMIZATIONS",
+    items: [
+      { id: "automations", label: "Automations", icon: Zap, path: "/automations" },
+      { id: "fields", label: "Sections & Fields", icon: SlidersHorizontal, path: "/fields" },
+    ],
+  },
+  {
+    id: "settings",
+    title: "SETTINGS",
+    items: [
+      { id: "team", label: "Team & SLAs", icon: Users, path: "/settings", search: "?tab=team" },
+      { id: "templates", label: "Templates", icon: FileText, path: "/settings", search: "?tab=templates" },
+    ],
+  },
+];
+
+/** One entry per route (used by routes.tsx and the placeholder). */
 export const NAV: NavItem[] = [
   {
     path: "/",
@@ -34,25 +89,14 @@ export const NAV: NavItem[] = [
     ],
   },
   {
-    path: "/queues",
-    label: "My queues",
-    icon: ListChecks,
-    purpose: "Work lists named by the action to take, each with an SLA timer.",
-    contents: [
-      "New cases to check · To verify · Pre-auth to request · Ready to submit",
-      "Waiting on clinic · Follow-up due · Payer queries",
-      "Rejected / denied · Settlement to log · Patient balance",
-      "Bulk assign, saved views, group by reason",
-    ],
-  },
-  {
     path: "/claims",
-    label: "All claims",
+    label: "Claims",
     icon: FileStack,
-    purpose: "Every claim case across clinics, with the claim workbench one click away.",
+    purpose: "The claims pipeline: every case across clinics, with the claim drawer one click away.",
     contents: [
+      "Pipeline stage bar with counts; work queues are filter chips",
       "Filter by clinic, payer/TPA, stage, ball in whose court, age",
-      "Claim workbench: summary, documents, codes and bill, payer comms, timeline",
+      "Claim drawer: summary, documents, codes and bill, payer comms, timeline",
       "Manual actions: verify, pre-auth, build pack, submit, ask clinic, query, settle, appeal, close",
     ],
   },
@@ -97,8 +141,15 @@ export const NAV: NavItem[] = [
     contents: [
       "Every manual action ranked by volume and time spent",
       "Integrations as cards: eligibility API, clearinghouse, NHCX, payer-call voice AI, remittance feed",
-      "Manual → assisted → automated ladder per step",
+      "Manual to assisted to automated ladder per step",
     ],
+  },
+  {
+    path: "/fields",
+    label: "Sections & Fields",
+    icon: SlidersHorizontal,
+    purpose: "Customize the sections and fields shown in the claim drawer.",
+    contents: ["Sections and their order", "Fields per section: type, required, options", "+ Add Field / + Add Section"],
   },
   {
     path: "/settings",

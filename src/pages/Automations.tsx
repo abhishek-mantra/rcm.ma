@@ -1,11 +1,11 @@
 import { useMemo, useState } from "react";
 import clsx from "clsx";
-import { motion } from "motion/react";
-import { ArrowUpRight, RotateCcw } from "lucide-react";
+import { RotateCcw } from "lucide-react";
 import { useApp } from "../context";
 import { canTuneAutomations } from "../data/permissions";
 import { useCases } from "../data/store";
-import { Bar, Button, Card, Chip, CountUp, PageHeader, Reveal, Segmented, SPRING, Tile, toast, useLocalState, type Tone } from "../components/ui";
+import { useLocalState } from "../components/ui";
+import { Badge, Button, MetricCapsuleRow, PageHeader, PageTopBar, TableComponent, toast, type BadgeTone as Tone, type TableColumn } from "../kit";
 
 type Level = "manual" | "assisted" | "automated";
 const LEVELS: Level[] = ["manual", "assisted", "automated"];
@@ -56,7 +56,29 @@ const INTEGRATIONS: Integration[] = [
 
 const STATUS_TONE: Record<Integration["status"], Tone> = { Planned: "blue", Later: "gray", "Not started": "gray" };
 const LEVEL_LABEL: Record<Level, string> = { manual: "Manual", assisted: "Assisted", automated: "Automated" };
-const LEVEL_COLOR: Record<Level, string> = { manual: "var(--muted-foreground)", assisted: "var(--primary)", automated: "var(--success)" };
+const LEVEL_COLOR: Record<Level, string> = { manual: "#94a3b8", assisted: "#1456f0", automated: "#16a34a" };
+
+
+interface StepRow { id: string; s: Step; l: Level; locked: boolean; now: number; saved: number; manualH: number; seen: number }
+interface IntRow { id: string; i: Integration; l: Level; freed: number; max: number }
+
+function LevelControl({ value, onChange, disabled }: { value: Level; onChange: (l: Level) => void; disabled?: boolean }) {
+  return (
+    <div className="inline-flex rounded-full bg-slate-100 p-0.5" onClick={(e) => e.stopPropagation()}>
+      {LEVELS.map((x) => (
+        <button
+          key={x}
+          type="button"
+          disabled={disabled}
+          onClick={() => onChange(x)}
+          className={clsx("px-2.5 h-5 rounded-full text-[11px] font-semibold transition-colors cursor-pointer disabled:cursor-default", value === x ? "bg-[#1E293B] text-white" : "text-slate-500 enabled:hover:text-slate-800")}
+        >
+          {LEVEL_LABEL[x]}
+        </button>
+      ))}
+    </div>
+  );
+}
 
 export default function Automations() {
   const cases = useCases();
@@ -64,6 +86,7 @@ export default function Automations() {
   const [stepLevels, setStepLevels] = useLocalState<Record<string, Level>>("rcm_ma_auto_steps_v1", {});
   const [intLevels, setIntLevels] = useLocalState<Record<string, Level>>("rcm_ma_auto_integrations_v1", {});
   const [view, setView] = useState<"steps" | "integrations">("steps");
+  const [q, setQ] = useState("");
   const { persona } = useApp();
   const editable = canTuneAutomations(persona);
 
@@ -97,7 +120,6 @@ export default function Automations() {
   const now = STEPS.reduce((n, s) => n + hours(s, levelOf(s)), 0);
   const saved = baseline - now;
   const ranked = [...STEPS].sort((a, b) => hours(b, "manual") - hours(a, "manual"));
-  const maxH = Math.max(...STEPS.map((s) => hours(s, "manual")));
 
   const setStep = (s: Step, l: Level) => {
     setStepLevels({ ...stepLevels, [s.key]: l });
@@ -122,123 +144,134 @@ export default function Automations() {
     setIntLevels({ ...intLevels, [i.name]: next });
     toast(cur === "manual" ? `Requested: ${i.name} is now assisted` : `${i.name} is now ${next}`);
   };
+  const toggle = (i: Integration) => {
+    const on = (intLevels[i.name] ?? "manual") !== "manual";
+    setIntLevels({ ...intLevels, [i.name]: on ? "manual" : "assisted" });
+    toast(on ? `${i.name} switched off` : `Requested: ${i.name} is now assisted`, on ? "info" : "ok");
+  };
+
+  const needle = q.trim().toLowerCase();
+  const stepRows: StepRow[] = ranked
+    .map((s) => {
+      const l = levelOf(s);
+      return { id: s.key, s, l, locked: RANK[l] > RANK[stepLevels[s.key] ?? "manual"], now: hours(s, l), saved: hours(s, "manual") - hours(s, l), manualH: hours(s, "manual"), seen: seen[s.key] };
+    })
+    .filter((r) => `${r.s.label} ${r.s.needs}`.toLowerCase().includes(needle));
+  const intRows: IntRow[] = INTEGRATIONS.map((i) => {
+    const l: Level = intLevels[i.name] ?? "manual";
+    return { id: i.name, i, l, freed: freed(i, l), max: freed(i, "automated") };
+  }).filter((r) => `${r.i.name} ${r.i.region} ${r.i.does}`.toLowerCase().includes(needle));
+
+  const stepCols: TableColumn<StepRow>[] = [
+    { id: "rank", header: "#", width: 40, render: (_r, idx) => <span className="font-mono text-slate-400">{idx + 1}</span> },
+    { id: "step", header: "Step", render: (r) => <span className="font-semibold text-[#1E293B]">{r.s.label}</span> },
+    { id: "manual", header: "Manual hours/wk", render: (r) => <span className="font-mono">{r.manualH.toFixed(1)}h</span> },
+    { id: "level", header: "Level", render: (r) => <LevelControl value={r.l} disabled={!editable} onChange={(l) => setStep(r.s, l)} /> },
+    { id: "now", header: "Hours/wk now", render: (r) => <span className="inline-flex items-center gap-1.5 font-mono"><span className="h-2 w-2 rounded-full" style={{ background: LEVEL_COLOR[r.l] }} />{r.now.toFixed(1)}h</span> },
+    { id: "saved", header: "Saved/wk", render: (r) => <span className={clsx("font-mono", r.saved > 0 ? "text-emerald-600" : "text-slate-400")}>{r.saved > 0 ? `${r.saved.toFixed(1)}h` : "—"}{r.locked && <span className="ml-1 text-[11px] text-slate-400">via integration</span>}</span> },
+    { id: "seen", header: "Seen in cases", render: (r) => <span className="font-mono">{r.seen}</span> },
+    { id: "needs", header: "Needs", render: (r) => <span className={r.l === "automated" ? "font-medium text-[#1E293B]" : "text-slate-500"}>{r.s.needs}</span> },
+  ];
+
+  const intCols: TableColumn<IntRow>[] = [
+    { id: "name", header: "Integration", render: (r) => <span className="font-semibold text-[#1E293B]">{r.i.name}</span> },
+    { id: "region", header: "Region", render: (r) => <span>{r.i.region}</span> },
+    { id: "status", header: "Status", render: (r) => <Badge tone={r.l !== "manual" ? (r.l === "automated" ? "green" : "blue") : STATUS_TONE[r.i.status]} dot={r.l !== "manual"}>{r.l !== "manual" ? LEVEL_LABEL[r.l] : r.i.status}</Badge> },
+    { id: "does", header: "What it does", render: (r) => <span className="text-slate-600">{r.i.does}</span> },
+    { id: "enables", header: "Enables", render: (r) => <span className="text-slate-500">{r.i.enables.join(", ")}</span> },
+    { id: "freed", header: "Frees/wk", render: (r) => <span className="font-mono">{r.freed.toFixed(0)}h<span className="text-slate-400"> / {r.max.toFixed(0)}h</span></span> },
+    {
+      id: "toggle",
+      header: "Enabled",
+      align: "center",
+      render: (r) => {
+        const on = r.l !== "manual";
+        return (
+          <button
+            type="button"
+            role="switch"
+            aria-checked={on}
+            aria-label={`Enable ${r.i.name}`}
+            disabled={!editable}
+            onClick={(e) => { e.stopPropagation(); toggle(r.i); }}
+            className={clsx("relative h-5 w-9 rounded-full transition-colors cursor-pointer disabled:cursor-default disabled:opacity-60", on ? "bg-[#1E293B]" : "bg-slate-200")}
+          >
+            <span className={clsx("absolute top-0.5 h-4 w-4 rounded-full bg-white shadow transition-all", on ? "left-[18px]" : "left-0.5")} />
+          </button>
+        );
+      },
+    },
+    {
+      id: "action",
+      header: "Request",
+      render: (r) => (
+        <Button size="sm" variant={r.l === "manual" ? "primary" : "outline"} className="!h-6 !px-3" disabled={!editable || r.l === "automated"} onClick={(e) => { e.stopPropagation(); advance(r.i); }}>
+          {r.l === "manual" ? "Request" : r.l === "assisted" ? "Move to automated" : "Fully automated"}
+        </Button>
+      ),
+    },
+  ];
 
   return (
-    <fieldset disabled={!editable} className="contents">
-    <div className="mx-auto max-w-6xl space-y-6">
-      {!editable && <div className="rounded-2xl bg-[var(--muted)] px-5 py-3 text-sm text-[var(--muted-foreground)]"><Chip>View only</Chip> Only the team lead can tune automations.</div>}
-      <Reveal>
+    <div className="min-h-screen bg-[#fafafa]">
+      <div className="px-10 sm:px-12 py-8 w-full space-y-7">
         <PageHeader
           title="Automations"
           subtitle="The roadmap made visible. Every step starts manual; each can move to assisted and then automated as integrations arrive."
-          actions={<Button size="sm" onClick={() => { setStepLevels({}); setIntLevels({}); toast("Automation levels reset", "info"); }}><RotateCcw className="h-3.5 w-3.5" /> Reset</Button>}
+          actions={
+            <Button size="sm" variant="outline" disabled={!editable} onClick={() => { setStepLevels({}); setIntLevels({}); toast("Automation levels reset", "info"); }}>
+              <RotateCcw className="h-3.5 w-3.5" /> Reset
+            </Button>
+          }
         />
-      </Reveal>
+        {!editable && (
+          <div className="rounded-2xl border border-[#E2E8F0] bg-white px-5 py-3 text-xs text-slate-600 flex items-center gap-2"><Badge tone="gray">View only</Badge> Only the team lead can tune automations.</div>
+        )}
 
-      <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
-        <Tile i={1} label="Claims per week" sub="Change it to size the team">
-          <input type="number" min={10} value={perWeek} onChange={(e) => setPerWeek(Math.max(10, Number(e.target.value) || 10))} className="field w-28 text-xl font-semibold" />
-        </Tile>
-        <Tile i={2} label="Team hours per week, all manual"><CountUp value={baseline} format={(n) => `${Math.round(n)}h`} className="text-3xl font-semibold" /></Tile>
-        <Tile i={3} label="With current levels"><CountUp value={now} format={(n) => `${Math.round(n)}h`} className="text-3xl font-semibold" /></Tile>
-        <Tile i={4} label="Estimated hours saved" accent="var(--success)" sub={`${Math.round(baseline ? (saved / baseline) * 100 : 0)}% of manual effort`}>
-          <CountUp value={saved} format={(n) => `${Math.round(n)}h/wk`} className="text-3xl font-semibold text-[var(--success)]" />
-        </Tile>
+        <MetricCapsuleRow
+          items={[
+            { label: "Team hours/wk, all manual", value: `${Math.round(baseline)}h` },
+            { label: "With current levels", value: `${Math.round(now)}h` },
+            { label: "Estimated hours saved", value: `${Math.round(saved)}h/wk`, subLabel: `${Math.round(baseline ? (saved / baseline) * 100 : 0)}% of manual effort`, valueColor: "#16a34a" },
+            { label: "Claims per week", value: perWeek, subLabel: "set below to size the team" },
+          ]}
+        />
+
+        <div>
+          <PageTopBar
+            isBottomPanelAttached
+            modes={[{ id: "steps", label: "Roadmap steps", badge: STEPS.length }, { id: "integrations", label: "Integrations", badge: INTEGRATIONS.length }]}
+            activeMode={view}
+            onModeChange={(m) => setView(m as "steps" | "integrations")}
+            searchQuery={q}
+            onSearchChange={setQ}
+            searchPlaceholder={view === "steps" ? "Search steps or integrations needed" : "Search integrations"}
+            secondaryActions={
+              <div className="flex items-center gap-2">
+                <label className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#475569]" style={{ fontFamily: "Outfit, sans-serif" }}>
+                  Claims / week
+                  <input
+                    type="number"
+                    min={10}
+                    disabled={!editable}
+                    value={perWeek}
+                    onChange={(e) => setPerWeek(Math.max(10, Number(e.target.value) || 10))}
+                    className="w-20 h-8 rounded-xl border border-[#E2E8F0] bg-white px-2 text-xs font-mono text-[#1E293B] outline-none focus:border-blue-500"
+                  />
+                </label>
+                {LEVELS.map((l) => <Button key={l} size="sm" variant="outline" disabled={!editable} onClick={() => setAll(l)}>All {l}</Button>)}
+              </div>
+            }
+          />
+          {view === "steps" ? (
+            <TableComponent<StepRow> key="steps" className="border-t-0" data={stepRows} columns={stepCols} enableSelection={false} pagination={false} emptyMessage="No steps match your search." />
+          ) : (
+            <TableComponent<IntRow> key="ints" className="border-t-0" data={intRows} columns={intCols} enableSelection={false} pagination={false} emptyMessage="No integrations match your search." />
+          )}
+        </div>
+
+        <p className="text-xs text-slate-400">Minutes and frequencies are prototype estimates, to be replaced with measured time once the team is working real cases. "Seen in cases" counts real events in the current data.</p>
       </div>
-
-      <Reveal i={5} className="flex flex-wrap items-center justify-between gap-3">
-        <Segmented id="auto-view" value={view} onChange={setView} options={[{ value: "steps", label: "Roadmap steps" }, { value: "integrations", label: "Integrations", count: INTEGRATIONS.length }]} />
-        <div className="flex gap-2">
-          {LEVELS.map((l) => <Button key={l} size="sm" onClick={() => setAll(l)}>All {l}</Button>)}
-        </div>
-      </Reveal>
-
-      {view === "steps" && (
-        <div className="grid gap-4 md:grid-cols-2">
-          {ranked.map((s, idx) => {
-            const l = levelOf(s);
-            const locked = RANK[l] > RANK[stepLevels[s.key] ?? "manual"];
-            return (
-              <Reveal key={s.key} i={idx + 6}>
-                <div className="glass lift h-full rounded-3xl p-5">
-                  <div className="flex items-start justify-between gap-3">
-                    <div>
-                      <div className="text-xs text-[var(--muted-foreground)]">#{idx + 1} by team time</div>
-                      <h3 className="font-semibold">{s.label}</h3>
-                    </div>
-                    <div className="text-right">
-                      <div className="font-[var(--font-display)] text-xl font-semibold">{hours(s, l).toFixed(1)}h</div>
-                      <div className="text-xs text-[var(--muted-foreground)]">per week now</div>
-                    </div>
-                  </div>
-                  <div className="mt-3"><Bar pct={(hours(s, l) / maxH) * 100} tone={LEVEL_COLOR[l]} delay={idx * 0.04} /></div>
-                  <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-                    <Segmented size="sm" id={`step-${s.key}`} value={l} onChange={(v) => setStep(s, v)} options={LEVELS.map((x) => ({ value: x, label: LEVEL_LABEL[x] }))} />
-                    <span className="text-xs text-[var(--muted-foreground)]">{seen[s.key]} seen in cases</span>
-                  </div>
-                  <p className="mt-3 text-xs text-[var(--muted-foreground)]">
-                    {l === "manual" ? "Team does it by hand" : l === "assisted" ? s.assisted : s.automated}
-                    {l !== "manual" && <span className="ml-1 text-[var(--success)]">· saves {(hours(s, "manual") - hours(s, l)).toFixed(1)}h/week</span>}
-                    {locked && <span className="ml-1">(raised by an integration)</span>}
-                  </p>
-                  <p className="mt-1 text-xs">Needs: <span className={l === "automated" ? "font-medium" : "text-[var(--muted-foreground)]"}>{s.needs}</span></p>
-                </div>
-              </Reveal>
-            );
-          })}
-        </div>
-      )}
-
-      {view === "integrations" && (
-        <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-          {INTEGRATIONS.map((i, idx) => {
-            const l = intLevels[i.name] ?? "manual";
-            const on = l !== "manual";
-            return (
-              <Reveal key={i.name} i={idx + 6}>
-                <Card className="lift h-full">
-                  <div className="flex items-center justify-between gap-2">
-                    <h3 className="font-semibold">{i.name}</h3>
-                    <Chip tone={on ? (l === "automated" ? "green" : "blue") : STATUS_TONE[i.status]} dot={on}>{on ? LEVEL_LABEL[l] : i.status}</Chip>
-                  </div>
-                  <p className="mt-0.5 text-xs text-[var(--muted-foreground)]">{i.region}</p>
-                  <p className="mt-2 text-sm">{i.does}</p>
-                  <div className="mt-3 flex flex-wrap gap-1.5">{i.enables.map((e) => <Chip key={e} tone="blue">{e}</Chip>)}</div>
-
-                  <div className="mt-4">
-                    <div className="mb-1.5 flex justify-between text-[11px] text-[var(--muted-foreground)]">
-                      {LEVELS.map((x) => <span key={x} className={clsx(RANK[x] <= RANK[l] && "font-medium text-[var(--foreground)]")}>{LEVEL_LABEL[x]}</span>)}
-                    </div>
-                    <Bar pct={(RANK[l] / 2) * 100} tone={LEVEL_COLOR[l]} />
-                  </div>
-                  <p className="mt-2 text-xs text-[var(--muted-foreground)]">Frees about <b className="text-[var(--success)]">{freed(i, l).toFixed(0)}h</b> a week now, up to {freed(i, "automated").toFixed(0)}h when automated.</p>
-
-                  <div className="mt-4 flex items-center justify-between gap-2">
-                    <button
-                      role="switch"
-                      aria-checked={on}
-                      aria-label={`Enable ${i.name}`}
-                      onClick={() => {
-                        setIntLevels({ ...intLevels, [i.name]: on ? "manual" : "assisted" });
-                        toast(on ? `${i.name} switched off` : `Requested: ${i.name} is now assisted`, on ? "info" : "ok");
-                      }}
-                      className={clsx("relative h-7 w-12 cursor-pointer rounded-full transition-colors", on ? "bg-[var(--primary)]" : "bg-[var(--muted)]")}
-                    >
-                      <motion.span layout transition={SPRING} className={clsx("absolute top-0.5 h-6 w-6 rounded-full bg-white shadow", on ? "right-0.5" : "left-0.5")} />
-                    </button>
-                    <Button size="sm" variant={on ? "ghost" : "primary"} disabled={l === "automated"} onClick={() => advance(i)}>
-                      {l === "manual" ? "Request" : l === "assisted" ? "Move to automated" : "Fully automated"} {l !== "automated" && <ArrowUpRight className="h-3.5 w-3.5" />}
-                    </Button>
-                  </div>
-                </Card>
-              </Reveal>
-            );
-          })}
-        </div>
-      )}
-
-      <p className="text-xs text-[var(--muted-foreground)]">Minutes and frequencies are prototype estimates, to be replaced with measured time once the team is working real cases. "Seen in cases" counts real events in the current data.</p>
     </div>
-    </fieldset>
   );
 }

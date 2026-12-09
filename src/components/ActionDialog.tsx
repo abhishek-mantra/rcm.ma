@@ -7,19 +7,20 @@ import { docFor } from "../data/documents";
 import { itemDone, keyOf, profileOf } from "../data/checklist";
 import { currencyOf, fmtMoney } from "../lib/format";
 import { getSettings, renderTemplate } from "../data/settings";
-import { Button, Modal, Segmented } from "./ui";
+import { Button, Modal, FIELD_LABEL } from "../kit";
+import { Segmented } from "./ui";
 
 function Field({ label, children, hint }: { label: string; children: ReactNode; hint?: string }) {
   return (
     <label className="block">
-      <span className="mb-1.5 block text-xs font-medium text-[var(--muted-foreground)]">{label}</span>
+      <span className={FIELD_LABEL}>{label}</span>
       {children}
-      {hint && <span className="mt-1.5 block text-xs text-[var(--muted-foreground)]">{hint}</span>}
+      {hint && <span className="mt-1 block text-[11px] text-slate-400">{hint}</span>}
     </label>
   );
 }
 
-const Note = ({ children }: { children: ReactNode }) => <div className="rounded-2xl bg-[var(--muted)] p-4 text-sm">{children}</div>;
+const Note = ({ children }: { children: ReactNode }) => <div className="rounded-xl bg-slate-50 border border-[#E2E8F0] p-4 text-xs text-slate-700">{children}</div>;
 
 /** Fills a template from Settings with this case's details. */
 function defaultMessage(template: string, item: string, c: ClaimCase): string {
@@ -188,19 +189,20 @@ export default function ActionDialog({
 
   return (
     <Modal
-      open={action !== null}
+      isOpen={action !== null}
       onClose={onClose}
       title={def.label}
-      subtitle={`${c.id} · ${c.patient} · ${payer.name}`}
+      maxWidth="lg"
       footer={
         <>
-          <Button onClick={onClose}>Cancel</Button>
+          <Button variant="outline" onClick={onClose}>Cancel</Button>
           <Button variant="primary" disabled={!ok} onClick={() => onConfirm(v)}>
             Confirm
           </Button>
         </>
       }
     >
+      <p className="-mt-2 mb-4 text-xs text-slate-400 font-mono">{`${c.id} · ${c.patient} · ${payer.name}`}</p>
       <form
         className="space-y-4"
         onSubmit={(e) => {
@@ -208,10 +210,10 @@ export default function ActionDialog({
           if (ok) onConfirm(v);
         }}
       >
-        <p className="text-sm text-[var(--muted-foreground)]">
+        <p className="text-xs text-slate-500">
           {def.hint}.
           {def.automation && (
-            <span className="ml-2 inline-flex items-center gap-1 rounded-full bg-[var(--primary-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--primary)]">
+            <span className="ml-2 inline-flex items-center gap-1 rounded-full bg-blue-50 px-2 py-0.5 text-[11px] font-bold text-[#1456f0]">
               <Zap className="h-3 w-3" /> Auto soon: {def.automation}
             </span>
           )}
@@ -289,24 +291,24 @@ export default function ActionDialog({
         )}
 
         {shown === "build_pack" && (
-          <div className="space-y-3 text-sm">
+          <div className="space-y-3 text-xs">
             <Note>
-              <div className="mb-1.5 text-xs font-medium text-[var(--muted-foreground)]">Included in the pack</div>
+              <div className="mb-1.5 text-xs font-medium text-slate-500">Included in the pack</div>
               <ul className="space-y-1">
                 {docs.filter((d) => d.done).map((d) => {
                   const f = docFor(c, d);
                   return (
                     <li key={d.label}>
                       ✓ {d.label}
-                      {f ? <span className="text-[var(--muted-foreground)]"> · {f.name}</span> : <span className="text-[var(--muted-foreground)]"> · marked received, no file</span>}
+                      {f ? <span className="text-slate-500"> · {f.name}</span> : <span className="text-slate-500"> · marked received, no file</span>}
                     </li>
                   );
                 })}
                 <li>✓ {profileOf(c) === "us" ? "CMS-1500 claim with CPT / ICD-10 codes (from the superbill)" : "Claim form with codes and itemized bill"}</li>
               </ul>
             </Note>
-            {docs.some((d) => !d.done && !d.optional) && <p className="text-[var(--warning)]">Not available yet: {docs.filter((d) => !d.done && !d.optional).map((d) => d.label).join(", ")}</p>}
-            <p className="text-xs text-[var(--muted-foreground)]">
+            {docs.some((d) => !d.done && !d.optional) && <p className="text-amber-700">Not available yet: {docs.filter((d) => !d.done && !d.optional).map((d) => d.label).join(", ")}</p>}
+            <p className="text-xs text-slate-500">
               Checklist follows {payer.name}'s requirements ({payer.channel.toLowerCase()} submission).
             </p>
           </div>
@@ -325,11 +327,11 @@ export default function ActionDialog({
             <Field label="Reference number">
               <input className="field" value={v.ref} onChange={(e) => set("ref", e.target.value)} placeholder="From the portal or acknowledgement" autoFocus />
             </Field>
-            <label className="flex cursor-pointer items-center gap-2.5 text-sm">
-              <input type="checkbox" className="h-4 w-4 accent-[var(--primary)]" checked={v.ack === "yes"} onChange={(e) => set("ack", e.target.checked ? "yes" : "")} />
+            <label className="flex cursor-pointer items-center gap-2.5 text-xs">
+              <input type="checkbox" className="h-4 w-4 accent-[#1E293B]" checked={v.ack === "yes"} onChange={(e) => set("ack", e.target.checked ? "yes" : "")} />
               Acknowledgement attached
             </label>
-            <p className="text-xs text-[var(--muted-foreground)]">
+            <p className="text-xs text-slate-500">
               {payer.name} usually takes {payer.tatDays} days. A follow-up reminder is set for then.
             </p>
           </>
@@ -423,7 +425,7 @@ export default function ActionDialog({
               <input className="field" value={v.ref} onChange={(e) => set("ref", e.target.value)} />
             </Field>
             {(c.decision?.patientOwes ?? 0) > 0 && (
-              <p className="text-xs text-[var(--muted-foreground)]">The patient still owes {fmtMoney(c.decision!.patientOwes!, cur)}, so the case moves to Patient balance.</p>
+              <p className="text-xs text-slate-500">The patient still owes {fmtMoney(c.decision!.patientOwes!, cur)}, so the case moves to Patient balance.</p>
             )}
           </>
         )}

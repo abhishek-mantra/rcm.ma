@@ -19,9 +19,9 @@ export type Role = "exec" | "tpa" | "lead" | "am";
 const roleOf = (p: Persona) => p.id as Role;
 
 const NAV_BY_ROLE: Record<Role, string[]> = {
-  exec: ["/", "/queues", "/claims", "/payers"],
-  tpa: ["/", "/queues", "/claims", "/payers"],
-  lead: ["/", "/queues", "/claims", "/clinics", "/payers", "/reports", "/automations", "/settings"],
+  exec: ["/", "/claims", "/payers"],
+  tpa: ["/", "/claims", "/payers"],
+  lead: ["/", "/claims", "/clinics", "/payers", "/reports", "/automations", "/fields", "/settings"],
   am: ["/", "/claims", "/clinics", "/reports"],
 };
 
@@ -79,3 +79,6 @@ export const roleBlurb: Record<Role, string> = {
   am: "You look after clinics and can ask them for documents.",
 };
 export const blurbFor = (p: Persona) => roleBlurb[roleOf(p)];
+
+/** Customize sections and fields of the claim drawer (Sections & Fields page). */
+export const canEditFields = (p: Persona) => roleOf(p) === "lead";
