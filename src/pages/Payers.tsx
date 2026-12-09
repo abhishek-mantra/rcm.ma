@@ -9,6 +9,9 @@ import { PAYERS } from "../data/refdata";
 import { PLAYBOOKS, payerNeedsPriorAuth } from "../data/playbooks";
 import { PROFILE_NAME, checklistFor } from "../data/checklist";
 import { useLocalState } from "../components/ui";
+import { LinkedClaims } from "../components/shell/LinkedClaims";
+import { visibleCases } from "../components/shell/access";
+import type { ClaimCase } from "../data/types";
 import {
   Badge, DrawerSaveButton, DrawerShell, FIELD_LABEL, INPUT_BOX, INPUT_TEXT, MetricCapsuleRow, PageHeader, PageTopBar, SectionCard, TableComponent, toast,
   type TableColumn,
@@ -122,6 +125,7 @@ export default function Payers() {
             s={stats[selected.id]}
             notes={noteList(selected.id)}
             editable={editable}
+            linked={visibleCases(all, persona).filter((c) => c.payerId === selected.id)}
             draft={draft}
             setDraft={setDraft}
             onSaveNotes={(next, msg) => saveNotes(selected.id, next, msg)}
@@ -133,8 +137,8 @@ export default function Payers() {
   );
 }
 
-function PayerDrawer({ payer: p, s, notes, editable, draft, setDraft, onSaveNotes, onClose }: {
-  payer: Payer; s: Stat; notes: string[]; editable: boolean; draft: string; setDraft: (v: string) => void; onSaveNotes: (next: string[], msg: string) => void; onClose: () => void;
+function PayerDrawer({ payer: p, s, notes, editable, linked, draft, setDraft, onSaveNotes, onClose }: {
+  payer: Payer; s: Stat; notes: string[]; editable: boolean; linked: ClaimCase[]; draft: string; setDraft: (v: string) => void; onSaveNotes: (next: string[], msg: string) => void; onClose: () => void;
 }) {
   const pb = PLAYBOOKS[p.id];
   const groups =
@@ -162,6 +166,8 @@ function PayerDrawer({ payer: p, s, notes, editable, draft, setDraft, onSaveNote
           ))}
         </div>
       </SectionCard>
+
+      <LinkedClaims cases={linked} viewAll={`/claims?payer=${p.id}`} onNavigate={onClose} />
 
       <SectionCard title="How to submit">
         <p className="text-xs text-[#1E293B]">{pb.submit}</p>

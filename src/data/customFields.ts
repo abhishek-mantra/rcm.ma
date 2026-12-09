@@ -1,9 +1,31 @@
-import { useSyncExternalStore } from "react";
+import { useMemo } from "react";
+import {
+  createField,
+  createSection,
+  deleteField,
+  deleteSection,
+  getSectionById,
+  getSections,
+  getFieldByKey,
+  reorderSections,
+  resetAllFieldData,
+  resetRegistry,
+  setFieldHidden,
+  setFieldValue,
+  updateField as updateRegistryField,
+  updateSection,
+  useFieldValues,
+  useLayoutPrefs,
+  useSections,
+  useFields,
+  type FieldDef,
+  type InputType,
+} from "./registry";
 
 /**
- * Sections and fields of the claim drawer, the way MantraAssist does it: a set of sections made of fields,
- * and the team lead can add or remove sections and fields (Sections & Fields page, and "+ Add Field" in the drawer).
- * Built-in sections show real case data (handled by the drawer); custom fields store their value per case here.
+ * LEGACY SHIM. The real implementation is src/data/registry.ts (see registry.README.md).
+ * This keeps the old `useSchema/addSection/addField/...` imports compiling until the UI agents migrate.
+ * Field "id" in this shim is the registry field key; values are stored by key in rcm_ma_field_values_v2.
  */
 export type FieldType = "text" | "number" | "date" | "select" | "multiselect" | "textarea" | "checkbox" | "currency";
 
@@ -13,7 +35,6 @@ export interface CustomField {
   type: FieldType;
   options?: string[];
   required?: boolean;
-  /** Built-in fields are bound to case data and cannot be deleted, only hidden. */
   builtin?: boolean;
   hidden?: boolean;
 }
@@ -36,118 +57,73 @@ export const FIELD_TYPES: { value: FieldType; label: string }[] = [
   { value: "checkbox", label: "Yes / No" },
 ];
 
-const SCHEMA_KEY = "rcm_ma_fields_v1";
-const VALUES_KEY = "rcm_ma_field_values_v1";
-
-/** Built-in sections. Their fields are rendered from case data by the drawer (keys below). */
-export const DEFAULT_SCHEMA: CustomSection[] = [
-  {
-    id: "patient",
-    title: "Patient & policy",
-    builtin: true,
-    fields: [
-      { id: "patient", label: "Patient", type: "text", builtin: true },
-      { id: "policyNo", label: "Policy / member no.", type: "text", builtin: true },
-      { id: "payer", label: "Insurer / TPA", type: "text", builtin: true },
-      { id: "clinic", label: "Clinic", type: "text", builtin: true },
-      { id: "doctor", label: "Treating doctor", type: "text", builtin: true },
-    ],
-  },
-  {
-    id: "claim",
-    title: "Claim details",
-    builtin: true,
-    fields: [
-      { id: "service", label: "Service / procedure", type: "text", builtin: true },
-      { id: "amount", label: "Amount claimed", type: "currency", builtin: true },
-      { id: "claimType", label: "Claim type", type: "text", builtin: true },
-      { id: "raisedAt", label: "Raised", type: "date", builtin: true },
-      { id: "assignedTo", label: "Assigned to", type: "text", builtin: true },
-    ],
-  },
-  {
-    id: "payerPreauth",
-    title: "Pre-auth & submission",
-    builtin: true,
-    fields: [
-      { id: "preauthRef", label: "Pre-auth reference", type: "text", builtin: true },
-      { id: "preauthApproved", label: "Pre-auth approved amount", type: "currency", builtin: true },
-      { id: "submissionChannel", label: "Submitted via", type: "text", builtin: true },
-      { id: "submissionRef", label: "Submission reference", type: "text", builtin: true },
-    ],
-  },
-  {
-    id: "internal",
-    title: "Internal notes",
-    fields: [{ id: "cf_internal_note", label: "Team note", type: "textarea" }],
-  },
-];
-
-const load = <T,>(key: string, fallback: T): T => {
-  try {
-    const raw = localStorage.getItem(key);
-    return raw ? (JSON.parse(raw) as T) : fallback;
-  } catch {
-    return fallback;
-  }
-};
-const save = (key: string, v: unknown) => {
-  try {
-    localStorage.setItem(key, JSON.stringify(v));
-  } catch {
-    /* storage full in the demo */
-  }
+const TO_INPUT: Record<FieldType, InputType> = { text: "text", textarea: "paragraph", number: "number", currency: "money", date: "date", select: "list", multiselect: "multiselect", checkbox: "yes_no" };
+const FROM_INPUT: Record<InputType, FieldType> = {
+  text: "text", paragraph: "textarea", email: "text", tel: "text", number: "number", money: "currency", date: "date", datetime: "date",
+  yes_no: "checkbox", rating: "number", link: "text", list: "select", multiselect: "multiselect", user: "text", payer: "text", clinic: "text", file: "text",
 };
 
-let schema: CustomSection[] = load(SCHEMA_KEY, DEFAULT_SCHEMA);
-let values: Record<string, Record<string, unknown>> = load(VALUES_KEY, {});
-const subs = new Set<() => void>();
-const emit = () => subs.forEach((s) => s());
-const subscribe = (l: () => void) => (subs.add(l), () => subs.delete(l));
-const setSchema = (s: CustomSection[]) => { schema = s; save(SCHEMA_KEY, s); emit(); };
+export const useSchema = (): CustomSection[] => {
+  const sections = useSections();
+  const fields = useFields();
+  const { prefs } = useLayoutPrefs();
+  return useMemo(() => {
+    const byKey = new Map(fields.map((f) => [f.key, f] as const));
+    return sections.map((s) => ({
+      id: s.id,
+      title: s.title,
+      builtin: s.source === "system" ? true : undefined,
+      fields: s.fieldKeys
+        .map((k) => byKey.get(k))
+        .filter((f): f is FieldDef => !!f)
+        .map<CustomField>((f) => ({
+          id: f.key,
+          label: f.label,
+          type: FROM_INPUT[f.inputType],
+          options: f.options,
+          required: f.required,
+          builtin: f.source === "system" ? true : undefined,
+          hidden: (prefs.hiddenFields[s.id] ?? []).includes(f.key) || undefined,
+        })),
+    }));
+  }, [sections, fields, prefs]);
+};
 
-const uid = (p: string) => `${p}_${Math.random().toString(36).slice(2, 8)}`;
+export const useCustomValues = (caseId: string | undefined) => useFieldValues(caseId);
+export const setCustomValue = setFieldValue;
 
-export const useSchema = () => useSyncExternalStore(subscribe, () => schema);
-export const useCustomValues = (caseId: string | undefined) =>
-  useSyncExternalStore(subscribe, () => (caseId ? values[caseId] : undefined)) ?? EMPTY;
-const EMPTY: Record<string, unknown> = {};
-
-export function addSection(title: string): string {
-  const id = uid("sec");
-  setSchema([...schema, { id, title: title.trim() || "New section", fields: [] }]);
-  return id;
-}
-export const renameSection = (id: string, title: string) => setSchema(schema.map((s) => (s.id === id ? { ...s, title } : s)));
-export const removeSection = (id: string) => setSchema(schema.filter((s) => s.id !== id || s.builtin));
+export const addSection = (title: string): string => createSection({ title: title.trim() || "New section" })?.id ?? "";
+export const renameSection = (id: string, title: string) => void updateSection(id, { title });
+export const removeSection = (id: string) => void deleteSection(id);
 export function moveSection(id: string, dir: -1 | 1) {
-  const i = schema.findIndex((s) => s.id === id);
+  const ids = getSections().map((x) => x.id);
+  const i = ids.indexOf(id);
   const j = i + dir;
-  if (i < 0 || j < 0 || j >= schema.length) return;
-  const next = [...schema];
-  [next[i], next[j]] = [next[j], next[i]];
-  setSchema(next);
+  if (i < 0 || j < 0 || j >= ids.length) return;
+  [ids[i], ids[j]] = [ids[j], ids[i]];
+  reorderSections(ids);
 }
-export function addField(sectionId: string, f: Omit<CustomField, "id">): string {
-  const id = uid("cf");
-  setSchema(schema.map((s) => (s.id === sectionId ? { ...s, fields: [...s.fields, { ...f, id }] } : s)));
-  return id;
-}
-export const updateField = (sectionId: string, fieldId: string, patch: Partial<CustomField>) =>
-  setSchema(schema.map((s) => (s.id === sectionId ? { ...s, fields: s.fields.map((f) => (f.id === fieldId ? { ...f, ...patch } : f)) } : s)));
-export const removeField = (sectionId: string, fieldId: string) =>
-  setSchema(schema.map((s) => (s.id === sectionId ? { ...s, fields: s.fields.filter((f) => f.id !== fieldId || f.builtin) } : s)));
-export const resetSchema = () => setSchema(DEFAULT_SCHEMA);
 
-export function setCustomValue(caseId: string, fieldId: string, v: unknown) {
-  values = { ...values, [caseId]: { ...(values[caseId] ?? {}), [fieldId]: v } };
-  save(VALUES_KEY, values);
-  emit();
+export function addField(sectionId: string, f: Omit<CustomField, "id">): string {
+  const def = createField({ label: f.label, inputType: TO_INPUT[f.type] ?? "text", options: f.options, required: !!f.required }, { sectionId: getSectionById(sectionId) ? sectionId : undefined });
+  return def?.key ?? "";
 }
-export function resetCustomFields() {
-  schema = DEFAULT_SCHEMA;
-  values = {};
-  localStorage.removeItem(SCHEMA_KEY);
-  localStorage.removeItem(VALUES_KEY);
-  emit();
+export function updateField(sectionId: string, fieldId: string, patch: Partial<CustomField>) {
+  const cur = getFieldByKey(fieldId);
+  if (!cur) return;
+  const next: Partial<FieldDef> = {};
+  if (patch.label !== undefined) next.label = patch.label;
+  if (patch.required !== undefined) next.required = patch.required;
+  if (patch.options !== undefined) next.options = patch.options;
+  if (patch.type !== undefined && cur.source === "custom") next.inputType = TO_INPUT[patch.type];
+  if (Object.keys(next).length) updateRegistryField(fieldId, next);
+  if (patch.hidden !== undefined) setFieldHidden(sectionId, fieldId, patch.hidden);
 }
+export function removeField(_sectionId: string, fieldId: string) {
+  deleteField(fieldId);
+}
+export const resetSchema = () => resetRegistry();
+export const resetCustomFields = () => resetAllFieldData();
+
+// kept so old code that imported it still compiles
+export const DEFAULT_SCHEMA: CustomSection[] = [];

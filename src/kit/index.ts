@@ -3,7 +3,7 @@
  * Import everything from "../kit" (or "@/kit"). See README.md in this folder.
  */
 export { TableComponent } from "./TableComponent";
-export type { TableColumn, TableRowAction, TableBulkAction, TableComponentProps } from "./TableComponent";
+export type { TableColumn, TableRowAction, TableRowSubAction, TableBulkAction, TableComponentProps } from "./TableComponent";
 export { ChevronStageRibbon, CHEVRON_PALETTE, categorizeChevronStage } from "./ChevronStageRibbon";
 export type { ChevronStage } from "./ChevronStageRibbon";
 export { SegmentedStageBar } from "./SegmentedStageBar";
@@ -28,5 +28,7 @@ export { default as MetricCapsuleRow, MetricCapsule } from "./MetricCapsuleRow";
 export type { MetricCapsuleItem } from "./MetricCapsuleRow";
 export { FieldInputRenderer, FormField, FieldGrid, SectionCard, AddFieldButton, AddSectionButton, INPUT_BOX, INPUT_TEXT, FIELD_LABEL } from "./Fields";
 export type { FieldDef, FieldType, FieldOption, FieldInputRendererProps, SectionCardProps } from "./Fields";
+export { FieldInput, FieldControl } from "./FieldInput";
+export type { FieldInputProps, UploadedFile } from "./FieldInput";
 // Toasts live in components/ui (one host, mounted by Layout). Re-exported for convenience.
 export { toast, ToastHost } from "../components/ui";

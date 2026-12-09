@@ -1,5 +1,5 @@
 import type { BridgeDoc, CaseEvent, ChecklistItem, ClaimCase, Decision, DocKind, StageKey } from "./types";
-import { STAGE_BALL } from "./queues";
+import { stageBall, stageById } from "./pipeline";
 import { payerById } from "./refdata";
 import { DOC_KIND_LABEL, KIND_HINTS, docKindOf, itemDone, itemForKind, keyOf, kindOfLabel, labelForKind, readinessOf } from "./checklist";
 import { docFor } from "./documents";
@@ -106,15 +106,16 @@ const num = (s?: string) => Number((s ?? "").replace(/,/g, "")) || 0;
 /** Deadline for a stage. Hours come from Settings; with the payer it is the payer's usual turnaround. */
 function dueFor(stage: StageKey, now: number, tatDays: number): number | null {
   if (stage === "with_payer") return now + tatDays * DAY;
-  const hours = getSettings().slaHours[stage];
+  const hours = getSettings().slaHours[stage] ?? stageById(stage)?.slaHours;
   return hours === undefined ? null : now + hours * HOUR;
 }
 
-function moveTo(c: ClaimCase, stage: StageKey, now: number, dueAt?: number | null): ClaimCase {
+/** Put a case in a stage: sets stage, ball (from the pipeline) and the deadline (Settings SLA, or the payer TAT while with the payer). Used by actions and by store.moveStage. */
+export function moveTo(c: ClaimCase, stage: StageKey, now: number, dueAt?: number | null): ClaimCase {
   return {
     ...c,
     stage,
-    ball: STAGE_BALL[stage],
+    ball: stageBall(stage),
     dueAt: dueAt === undefined ? dueFor(stage, now, payerById(c.payerId).tatDays) : dueAt,
   };
 }

@@ -4,7 +4,8 @@ export type Country = "India" | "US";
 /** Who the claim is waiting on right now. */
 export type Ball = "team" | "clinic" | "payer" | "patient" | "none";
 
-export type StageKey =
+/** The eleven stages that ship with RCM.MA. The queues, actions and SLAs are written against these. */
+export type BuiltinStageKey =
   | "new"
   | "to_verify"
   | "preauth"
@@ -16,6 +17,9 @@ export type StageKey =
   | "settlement"
   | "patient_balance"
   | "closed";
+
+/** A stage id: one of the built-in stages, or the id of a custom stage added in the pipeline editor (see pipeline.ts). */
+export type StageKey = BuiltinStageKey | (string & {});
 
 export interface Clinic {
   id: string;
@@ -80,6 +84,18 @@ export interface CaseEvent {
   text: string;
   /** Shown on the Payer comms tab. */
   payerComm?: boolean;
+}
+
+/** The kinds of entry a person can add to a claim activity feed (MA composer pills). */
+export type ActivityType = "activity" | "comment" | "call" | "email" | "note" | "document";
+
+/** A manual entry in a claim activity feed. Timeline events (CaseEvent) are merged with these in useCaseFeed. */
+export interface Activity {
+  id: string;
+  type: ActivityType;
+  text: string;
+  author: string;
+  at: number;
 }
 
 export interface CodeLine {
@@ -179,4 +195,8 @@ export interface ClaimCase {
   resumeStage?: StageKey;
   /** The payer queried or the claim was appealed, so it is no longer a first-pass claim. */
   hadQuery?: boolean;
+  /** Manual activity feed entries (comments, calls, notes...). */
+  activities?: Activity[];
+  /** Values of fields with no dedicated property (custom fields, required-field values such as denialReason, paidDate). Keyed by field key. */
+  fieldValues?: Record<string, unknown>;
 }

@@ -1,15 +1,18 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router";
+import clsx from "clsx";
 import { Download } from "lucide-react";
 import { useApp } from "../context";
 import { useCases } from "../data/store";
+import { usePipeline } from "../data/pipeline";
+import { canExport } from "../data/permissions";
 import { useNow } from "../lib/useNow";
-import { STAGE_LABEL } from "../data/queues";
 import { CLINICS, PAYERS, WORKERS } from "../data/refdata";
-import type { ClaimCase, StageKey } from "../data/types";
+import type { ClaimCase } from "../data/types";
 import { sumByCurrency } from "../lib/format";
-import { Bar, Card, EmptyState, MoneyLines, Segmented, Tile } from "../components/ui";
-import { Button, PageHeader, TableComponent, toast } from "../kit";
+import { Bar, Card, EmptyState, MoneyLines, Tile } from "../components/ui";
+import { Button, PageHeader, PillTabs, TableComponent, toast } from "../kit";
+import { visibleCases } from "../components/shell/access";
 
 const DAY = 86_400_000;
 const ratio = (n: number, d: number) => (d ? (n / d) * 100 : 0);
@@ -22,7 +25,6 @@ interface Stats {
   firstPass: number;
   avg: number | null;
 }
-
 function statsOf(cases: ClaimCase[]): Stats {
   const decided = cases.filter((c) => c.decision);
   const paid = decided.filter((c) => c.decision!.approved > 0);
@@ -35,22 +37,14 @@ function statsOf(cases: ClaimCase[]): Stats {
   };
 }
 
-const FUNNEL: StageKey[] = ["new", "to_verify", "preauth", "waiting_clinic", "ready_to_submit", "with_payer", "payer_query", "rejected", "settlement", "patient_balance", "closed"];
-const STAGE_QUEUE: Partial<Record<StageKey, string>> = {
-  new: "new",
-  to_verify: "verify",
-  preauth: "preauth",
-  ready_to_submit: "submit",
-  waiting_clinic: "clinic",
-  with_payer: "followup",
-  payer_query: "query",
-  rejected: "rejected",
-  settlement: "settlement",
-  patient_balance: "balance",
-};
-
-type Period = "30" | "90" | "all";
-type View = "payer" | "clinic" | "team";
+type Period = "7" | "30" | "90" | "all";
+type Tab = "overview" | "payer" | "clinic" | "team";
+const PERIODS: { id: Period; label: string }[] = [
+  { id: "7", label: "7 days" },
+  { id: "30", label: "30 days" },
+  { id: "90", label: "90 days" },
+  { id: "all", label: "All time" },
+];
 
 interface Row {
   key: string;
@@ -76,26 +70,23 @@ function download(name: string, rows: (string | number)[][]) {
 }
 
 export default function Reports() {
-  const { clinicId } = useApp();
-  const all = useCases();
+  const { clinicId, persona } = useApp();
+  const everything = useCases();
+  const stages = usePipeline();
   const now = useNow();
   const nav = useNavigate();
+  const all = useMemo(() => visibleCases(everything, persona), [everything, persona]);
 
   const [period, setPeriod] = useState<Period>("all");
   const [clinicSel, setClinicSel] = useState<string | null>(null);
   const [payer, setPayer] = useState("all");
-  const [view, setView] = useState<View>("payer");
+  const [tab, setTab] = useState<Tab>("overview");
   useEffect(() => setClinicSel(null), [clinicId]);
   const clinic = clinicSel ?? clinicId;
+  const exportable = canExport(persona, "reports");
 
   const cases = useMemo(
-    () =>
-      all.filter(
-        (c) =>
-          (clinic === "all" || c.clinicId === clinic) &&
-          (payer === "all" || c.payerId === payer) &&
-          (period === "all" || now - c.raisedAt <= Number(period) * DAY),
-      ),
+    () => all.filter((c) => (clinic === "all" || c.clinicId === clinic) && (payer === "all" || c.payerId === payer) && (period === "all" || now - c.raisedAt <= Number(period) * DAY)),
     [all, clinic, payer, period, now],
   );
 
@@ -103,10 +94,21 @@ export default function Reports() {
   const approved = sumByCurrency(cases, (c) => c.decision?.approved ?? 0);
   const patientShare = sumByCurrency(cases, (c) => c.decision?.patientOwes ?? 0);
   const overall = statsOf(cases);
-  const counts = FUNNEL.map((s) => ({ s, n: cases.filter((c) => c.stage === s).length }));
-  const maxStage = Math.max(1, ...counts.map((x) => x.n));
 
-  // Weekly intake over the last 8 weeks (follows clinic and payer, not the period).
+  /** Query string carrying the report filters into Claims. */
+  const filterQs = (extra: Record<string, string>) => {
+    const q = new URLSearchParams();
+    if (clinic !== "all") q.set("clinic", clinic);
+    if (payer !== "all") q.set("payer", payer);
+    for (const [k, v] of Object.entries(extra)) if (v) q.set(k, v);
+    const s = q.toString();
+    return `/claims${s ? `?${s}` : ""}`;
+  };
+
+  // Funnel: every pipeline stage (custom ones included), in pipeline order.
+  const funnel = useMemo(() => stages.map((s) => ({ id: String(s.id), name: s.name, color: s.color, n: cases.filter((c) => c.stage === s.id).length })), [stages, cases]);
+  const maxStage = Math.max(1, ...funnel.map((x) => x.n));
+
   const weekly = useMemo(() => {
     const base = all.filter((c) => (clinic === "all" || c.clinicId === clinic) && (payer === "all" || c.payerId === payer));
     return Array.from({ length: 8 }, (_, i) => {
@@ -122,48 +124,40 @@ export default function Reports() {
   };
 
   const table = useMemo(() => {
-    if (view === "payer") {
+    if (tab === "clinic")
+      return { head: ["Clinic", "Cases", "Decided", "Rejection rate", "First-pass", "Avg days to settle"], rows: CLINICS.map((cl) => statRow(cl.id, cl.name, cl.country, cases.filter((c) => c.clinicId === cl.id))).filter((r) => r.cols[0] !== 0) };
+    if (tab === "team")
       return {
-        head: ["Payer / TPA", "Cases", "Decided", "Rejection rate", "First-pass", "Avg days to settle"],
-        rows: PAYERS.map((p) => statRow(p.id, p.name, p.kind, cases.filter((c) => c.payerId === p.id))).filter((r) => r.cols[0] !== 0),
+        head: ["Person", "Open cases", "Closed", "Actions logged"],
+        rows: WORKERS.map((w): Row => {
+          const mine = cases.filter((c) => c.assignedTo === w.id);
+          const open = mine.filter((c) => c.stage !== "closed").length;
+          const actions = cases.reduce((n, c) => n + c.events.filter((e) => e.kind === "team" && e.actor === w.name).length, 0);
+          return { key: w.id, label: w.name, sub: w.role, cols: [open, mine.length - open, actions] };
+        }),
       };
-    }
-    if (view === "clinic") {
-      return {
-        head: ["Clinic", "Cases", "Decided", "Rejection rate", "First-pass", "Avg days to settle"],
-        rows: CLINICS.map((cl) => statRow(cl.id, cl.name, cl.country, cases.filter((c) => c.clinicId === cl.id))).filter((r) => r.cols[0] !== 0),
-      };
-    }
-    return {
-      head: ["Person", "Open cases", "Closed", "Actions logged"],
-      rows: WORKERS.map((w): Row => {
-        const mine = cases.filter((c) => c.assignedTo === w.id);
-        const open = mine.filter((c) => c.stage !== "closed").length;
-        const actions = cases.reduce((n, c) => n + c.events.filter((e) => e.kind === "team" && e.actor === w.name).length, 0);
-        return { key: w.id, label: w.name, sub: w.role, cols: [open, mine.length - open, actions] };
-      }),
-    };
+    return { head: ["Payer / TPA", "Cases", "Decided", "Rejection rate", "First-pass", "Avg days to settle"], rows: PAYERS.map((p) => statRow(p.id, p.name, p.kind, cases.filter((c) => c.payerId === p.id))).filter((r) => r.cols[0] !== 0) };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cases, view]);
+  }, [cases, tab]);
 
+  const scopeName = `${clinic === "all" ? "all-clinics" : clinic}_${payer}_${period === "all" ? "all-time" : `${period}d`}`;
   const exportCsv = () => {
-    const scope = `${clinic === "all" ? "all-clinics" : clinic}_${payer}_${period === "all" ? "all-time" : `${period}d`}`;
-    const rows: (string | number)[][] = [table.head, ...table.rows.map((r) => [r.sub ? `${r.label} (${r.sub})` : r.label, ...r.cols])];
-    download(`rcm-report-${view}_${scope}_${new Date(now).toISOString().slice(0, 10)}.csv`, rows);
+    if (!exportable) return toast("Your role cannot export reports", "error");
+    const day = new Date(now).toISOString().slice(0, 10);
+    if (tab === "overview") {
+      const rows: (string | number)[][] = [["Stage", "Claims"], ...funnel.map((f) => [f.name, f.n])];
+      download(`rcm-report-funnel_${scopeName}_${day}.csv`, rows);
+      toast(`Exported ${funnel.length} stages to CSV`);
+      return;
+    }
+    download(`rcm-report-${tab}_${scopeName}_${day}.csv`, [table.head, ...table.rows.map((r) => [r.sub ? `${r.label} (${r.sub})` : r.label, ...r.cols])]);
     toast(`Exported ${table.rows.length} rows to CSV`);
   };
 
-  const onRow = (r: Row) => {
-    if (view === "payer") {
-      setPayer(payer === r.key ? "all" : r.key);
-      toast(payer === r.key ? "Payer filter cleared" : `Filtered to ${r.label}`, "info");
-    } else if (view === "clinic") {
-      setClinicSel(clinic === r.key ? "all" : r.key);
-      toast(clinic === r.key ? "Showing all clinics" : `Filtered to ${r.label}`, "info");
-    } else {
-      toast(`Opening claims for ${r.label}`, "info");
-      nav(`/claims?who=${r.key}`);
-    }
+  const drill = (r: Row) => {
+    if (tab === "payer") nav(filterQs({ payer: r.key }));
+    else if (tab === "clinic") nav(filterQs({ clinic: r.key }));
+    else nav(filterQs({ who: r.key }));
   };
 
   const resetFilters = () => {
@@ -187,6 +181,10 @@ export default function Reports() {
       ),
   }));
 
+  // Bars by payer / clinic for the overview (click drills into Claims).
+  const byPayer = PAYERS.map((p) => ({ id: p.id, label: p.name, n: cases.filter((c) => c.payerId === p.id).length })).filter((x) => x.n > 0);
+  const byClinic = CLINICS.map((c) => ({ id: c.id, label: c.name, n: cases.filter((x) => x.clinicId === c.id).length })).filter((x) => x.n > 0);
+
   return (
     <div className="min-h-screen bg-[#fafafa]">
       <div className="px-10 sm:px-12 py-8 w-full space-y-7">
@@ -200,143 +198,154 @@ export default function Reports() {
                   Reset filters
                 </Button>
               )}
-              <Button size="sm" onClick={exportCsv}>
+              <Button size="sm" onClick={exportCsv} disabled={!exportable} title={exportable ? undefined : "Your role cannot export reports"}>
                 <Download className="h-4 w-4" /> Export CSV
               </Button>
             </>
           }
         />
 
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <PillTabs
+            layoutId="reports-tabs"
+            activeTab={tab}
+            onChange={(t) => setTab(t as Tab)}
+            tabs={[
+              { id: "overview", label: "Overview" },
+              { id: "payer", label: "By payer" },
+              { id: "clinic", label: "By clinic" },
+              { id: "team", label: "Team" },
+            ]}
+          />
+          <span className="text-xs text-slate-500">{cases.length} claims in view</span>
+        </div>
+
         <div className="flex flex-wrap items-center gap-x-6 gap-y-3 rounded-2xl border border-[#E2E8F0] bg-white px-5 py-3.5 shadow-xs">
-          <Filter label="Period">
-            <Segmented id="rep-period" size="sm" value={period} onChange={setPeriod} options={[{ value: "30", label: "30 days" }, { value: "90", label: "90 days" }, { value: "all", label: "All time" }]} />
+          <Filter label="Date range">
+            <Pills value={period} onChange={setPeriod} options={PERIODS} />
           </Filter>
           <Filter label="Clinic">
-            <Segmented id="rep-clinic" size="sm" value={clinic} onChange={setClinicSel} options={[{ value: "all", label: "All" }, ...CLINICS.map((c) => ({ value: c.id, label: c.name }))]} />
+            <Pills value={clinic} onChange={setClinicSel} options={[{ id: "all", label: "All" }, ...CLINICS.map((c) => ({ id: c.id, label: c.name }))]} />
           </Filter>
           <Filter label="Payer">
-            <Segmented id="rep-payer" size="sm" value={payer} onChange={setPayer} options={[{ value: "all", label: "All" }, ...PAYERS.map((p) => ({ value: p.id, label: p.name }))]} />
+            <Pills value={payer} onChange={setPayer} options={[{ id: "all", label: "All" }, ...PAYERS.map((p) => ({ id: p.id, label: p.name }))]} />
           </Filter>
-          <span className="ml-auto text-xs text-slate-500">{cases.length} claims in view</span>
         </div>
 
-        <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
-          <Tile label="Claimed" sub={`${cases.length} claims`}>
-            <MoneyLines totals={claimed} big />
-          </Tile>
-          <Tile label="Approved by payers" sub={`${overall.decided - overall.rejected} paid`}>
-            <MoneyLines totals={approved} big />
-          </Tile>
-          <Tile label="Patient share billed">
-            <MoneyLines totals={patientShare} big />
-          </Tile>
-          <Tile label="Rejection rate" sub={`${overall.rejected} of ${overall.decided} decided`}>
-            <span className="text-2xl font-bold text-slate-900">{overall.decided ? `${Math.round(ratio(overall.rejected, overall.decided))}%` : "—"}</span>
-          </Tile>
-        </div>
-
-        <div className="grid gap-6 lg:grid-cols-5">
-          <Card
-            title="Where claims are now"
-            subtitle="Tap a stage to open it in Claims"
-            action={<span className="text-xs text-slate-500">{cases.length} claims</span>}
-            className="h-full lg:col-span-3"
-          >
-            <ul className="space-y-0.5">
-              {counts.map(({ s, n }) => (
-                <li key={s}>
-                  <button
-                    onClick={() => {
-                      const q = STAGE_QUEUE[s];
-                      toast(`${n} claims ${STAGE_LABEL[s].toLowerCase()}`, "info");
-                      nav(q ? `/claims?view=${q}` : `/claims?stage=${s}`);
-                    }}
-                    className="flex w-full cursor-pointer items-center gap-3 rounded-xl px-3 py-1.5 text-xs transition-colors hover:bg-slate-50"
-                  >
-                    <span className="w-32 text-left text-slate-500">{STAGE_LABEL[s]}</span>
-                    <div className="flex-1">
-                      <Bar pct={(n / maxStage) * 100} tone={s === "rejected" ? "#dc2626" : s === "closed" ? "#10b981" : "#1E293B"} />
-                    </div>
-                    <span className="w-6 text-right font-mono font-semibold text-slate-900">{n}</span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </Card>
-
-          <Card title="Claims raised per week" subtitle="Last 8 weeks, follows clinic and payer" className="h-full lg:col-span-2">
-            <svg viewBox="0 0 320 180" className="w-full" role="img" aria-label="Claims raised per week">
-              {[0.5, 1].map((f) => (
-                <line key={f} x1="0" x2="320" y1={150 - f * 120} y2={150 - f * 120} stroke="#E2E8F0" strokeDasharray="3 4" />
-              ))}
-              {weekly.map((w, i) => {
-                const h = (w.n / maxWeek) * 120;
-                const x = i * 40 + 6;
-                return (
-                  <g key={i}>
-                    <rect
-                      x={x}
-                      y={150 - h}
-                      width="28"
-                      height={h}
-                      rx="6"
-                      fill={i === 7 ? "#1E293B" : "#CBD5E1"}
-                      className="cursor-pointer hover:opacity-75"
-                      onClick={() => toast(`${w.n} claims raised ${w.label === "Now" ? "this week" : `${w.label.slice(1)} weeks ago`}`, "info")}
-                    >
-                      <title>{`${w.n} claims`}</title>
-                    </rect>
-                    <text x={x + 14} y={150 - h - 6} textAnchor="middle" fontSize="11" fontWeight="600" fill="#1E293B">
-                      {w.n}
-                    </text>
-                    <text x={x + 14} y="170" textAnchor="middle" fontSize="10" fill="#94A3B8">
-                      {w.label}
-                    </text>
-                  </g>
-                );
-              })}
-            </svg>
-          </Card>
-        </div>
-
-        <div className="space-y-3">
-          <div className="flex flex-wrap items-end justify-between gap-3">
-            <div>
-              <h2 className="text-xs font-bold uppercase tracking-wider text-[#1E293B]">Breakdown</h2>
-              <p className="mt-0.5 text-[11px] text-slate-500">{view === "team" ? "Actions logged on cases. Tap a person to open their claims." : "Tap a row to filter the whole report to it"}</p>
+        {tab === "overview" ? (
+          <>
+            <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
+              <Tile label="Claimed" sub={`${cases.length} claims`}>
+                <MoneyLines totals={claimed} big />
+              </Tile>
+              <Tile label="Approved by payers" sub={`${overall.decided - overall.rejected} paid`}>
+                <MoneyLines totals={approved} big />
+              </Tile>
+              <Tile label="Patient share billed">
+                <MoneyLines totals={patientShare} big />
+              </Tile>
+              <Tile label="Rejection rate" sub={`${overall.rejected} of ${overall.decided} decided`}>
+                <span className="text-2xl font-bold text-slate-900">{overall.decided ? `${Math.round(ratio(overall.rejected, overall.decided))}%` : "—"}</span>
+              </Tile>
             </div>
-            <Segmented
-              id="rep-view"
-              size="sm"
-              value={view}
-              onChange={setView}
-              options={[
-                { value: "payer", label: "By payer" },
-                { value: "clinic", label: "By clinic" },
-                { value: "team", label: "Team" },
-              ]}
-            />
+
+            <div className="grid gap-6 lg:grid-cols-5">
+              <Card title="Stage funnel" subtitle="Where claims are now. Tap a stage to open it in Claims." action={<span className="text-xs text-slate-500">{cases.length} claims</span>} className="h-full lg:col-span-3">
+                <ul className="space-y-0.5">
+                  {funnel.map((f) => (
+                    <li key={f.id}>
+                      <button onClick={() => nav(filterQs({ stage: f.id }))} className="flex w-full cursor-pointer items-center gap-3 rounded-xl px-3 py-1.5 text-xs transition-colors hover:bg-slate-50">
+                        <span className="w-32 truncate text-left text-slate-500">{f.name}</span>
+                        <div className="flex-1">
+                          <Bar pct={(f.n / maxStage) * 100} tone={f.color} />
+                        </div>
+                        <span className="w-6 text-right font-mono font-semibold text-slate-900">{f.n}</span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </Card>
+
+              <Card title="Claims raised per week" subtitle="Last 8 weeks, follows clinic and payer" className="h-full lg:col-span-2">
+                <svg viewBox="0 0 320 180" className="w-full" role="img" aria-label="Claims raised per week">
+                  {[0.5, 1].map((f) => (
+                    <line key={f} x1="0" x2="320" y1={150 - f * 120} y2={150 - f * 120} stroke="#E2E8F0" strokeDasharray="3 4" />
+                  ))}
+                  {weekly.map((w, i) => {
+                    const h = (w.n / maxWeek) * 120;
+                    const x = i * 40 + 6;
+                    return (
+                      <g key={i}>
+                        <rect x={x} y={150 - h} width="28" height={h} rx="6" fill={i === 7 ? "#1E293B" : "#CBD5E1"} className="cursor-pointer hover:opacity-75" onClick={() => nav(filterQs({ sort: "raised", scope: "" }))}>
+                          <title>{`${w.n} claims. Click to open newest first`}</title>
+                        </rect>
+                        <text x={x + 14} y={150 - h - 6} textAnchor="middle" fontSize="11" fontWeight="600" fill="#1E293B">{w.n}</text>
+                        <text x={x + 14} y="170" textAnchor="middle" fontSize="10" fill="#94A3B8">{w.label}</text>
+                      </g>
+                    );
+                  })}
+                </svg>
+              </Card>
+            </div>
+
+            <div className="grid gap-6 lg:grid-cols-2">
+              <BarCard title="Claims by payer" subtitle="Tap a bar to open that payer's claims" rows={byPayer} onClick={(id) => nav(filterQs({ payer: id }))} />
+              <BarCard title="Claims by clinic" subtitle="Tap a bar to open that clinic's claims" rows={byClinic} onClick={(id) => nav(filterQs({ clinic: id }))} />
+            </div>
+          </>
+        ) : (
+          <div className="space-y-3">
+            <div>
+              <h2 className="text-xs font-bold uppercase tracking-wider text-[#1E293B]">{tab === "payer" ? "By payer" : tab === "clinic" ? "By clinic" : "Team"}</h2>
+              <p className="mt-0.5 text-[11px] text-slate-500">Tap a row to open those claims.</p>
+            </div>
+            {table.rows.length === 0 ? (
+              <Card>
+                <EmptyState title="No claims match these filters" hint="Widen the date range or reset the clinic and payer filters." action={<Button size="sm" onClick={resetFilters}>Reset filters</Button>} />
+              </Card>
+            ) : (
+              <TableComponent<Row> key={tab} tableId={`reports-${tab}`} data={table.rows} columns={columns} getRowId={(r) => r.key} onRowClick={drill} enableSelection={false} enableColumnCustomization={false} pagination={false} />
+            )}
           </div>
-          {table.rows.length === 0 ? (
-            <Card>
-              <EmptyState title="No claims match these filters" hint="Widen the period or reset the clinic and payer filters." action={<Button size="sm" onClick={resetFilters}>Reset filters</Button>} />
-            </Card>
-          ) : (
-            <TableComponent<Row>
-              key={view}
-              tableId={`reports-${view}`}
-              data={table.rows}
-              columns={columns}
-              getRowId={(r) => r.key}
-              onRowClick={onRow}
-              rowClassName={(r) => ((view === "payer" && payer === r.key) || (view === "clinic" && clinic === r.key) ? "bg-[#E8F0FE]" : "")}
-              enableSelection={false}
-              enableColumnCustomization={false}
-              pagination={false}
-            />
-          )}
-        </div>
+        )}
       </div>
+    </div>
+  );
+}
+
+function BarCard({ title, subtitle, rows, onClick }: { title: string; subtitle: string; rows: { id: string; label: string; n: number }[]; onClick: (id: string) => void }) {
+  const max = Math.max(1, ...rows.map((r) => r.n));
+  return (
+    <Card title={title} subtitle={subtitle} className="h-full">
+      {rows.length === 0 ? (
+        <EmptyState title="No claims in view" />
+      ) : (
+        <ul className="space-y-0.5">
+          {rows.map((r) => (
+            <li key={r.id}>
+              <button onClick={() => onClick(r.id)} className="flex w-full cursor-pointer items-center gap-3 rounded-xl px-3 py-1.5 text-xs hover:bg-slate-50">
+                <span className="w-36 truncate text-left text-slate-500">{r.label}</span>
+                <div className="flex-1">
+                  <Bar pct={(r.n / max) * 100} tone="#1E293B" />
+                </div>
+                <span className="w-6 text-right font-mono font-semibold text-slate-900">{r.n}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Card>
+  );
+}
+
+function Pills<T extends string>({ value, onChange, options }: { value: T; onChange: (v: T) => void; options: { id: T; label: string }[] }) {
+  return (
+    <div className="inline-flex items-center gap-1 rounded-full border border-slate-200/80 bg-white p-1">
+      {options.map((o) => (
+        <button key={o.id} type="button" onClick={() => onChange(o.id)} className={clsx("rounded-full px-3 py-1 text-xs font-medium cursor-pointer transition-colors", value === o.id ? "bg-[#1E293B] text-white font-semibold" : "text-[#45515e] hover:text-[#222222]")}>
+          {o.label}
+        </button>
+      ))}
     </div>
   );
 }

@@ -27,6 +27,8 @@ export interface TableColumn<T> {
   minWidth?: string | number;
   maxWidth?: string | number;
   defaultVisible?: boolean;
+  /** RCM addition: header becomes a sort toggle (needs `onSortChange` on the table). */
+  sortable?: boolean;
 }
 
 export interface TableRowAction<T> {
@@ -36,6 +38,16 @@ export interface TableRowAction<T> {
   isDanger?: boolean;
   disabled?: boolean | ((row: T) => boolean);
   hidden?: boolean | ((row: T) => boolean);
+  /** RCM addition: shown as a tooltip (title) when the action is disabled. */
+  disabledReason?: string | ((row: T) => string | undefined);
+  /** RCM addition: nested items, rendered as an inline expandable submenu. */
+  children?: TableRowSubAction[] | ((row: T) => TableRowSubAction[]);
+}
+export interface TableRowSubAction {
+  label: string;
+  onClick: () => void;
+  disabled?: boolean;
+  hint?: string;
 }
 
 export interface TableBulkAction {
@@ -68,6 +80,11 @@ export interface TableComponentProps<T> {
   actionIcon?: "dots" | "menu";
   /** RCM addition: extra classes per row (e.g. highlight the row whose drawer is open). */
   rowClassName?: (row: T) => string;
+  /** RCM addition: current sort (column id + direction); with `onSortChange` sortable headers toggle it. */
+  sort?: { id: string; dir: "asc" | "desc" } | null;
+  onSortChange?: (columnId: string) => void;
+  /** RCM addition: persist column order + visibility under this localStorage key. */
+  columnStorageKey?: string;
 }
 
 export function TableComponent<T>({
@@ -90,23 +107,56 @@ export function TableComponent<T>({
   renderFooter,
   actionIcon = "menu",
   rowClassName,
+  sort,
+  onSortChange,
+  columnStorageKey,
 }: TableComponentProps<T>) {
   const getColId = (c: TableColumn<T>): string => c.id || c.key || (typeof c.header === "string" ? c.header : "col");
 
   // Column customization state
   const defaultColumnOrder = useMemo(() => columns.map(getColId), [columns]);
-  const [columnOrder, setColumnOrder] = useState<string[]>(defaultColumnOrder);
+  const loadSaved = (): { order?: string[]; visible?: Record<string, boolean> } => {
+    if (!columnStorageKey || typeof localStorage === "undefined") return {};
+    try {
+      return JSON.parse(localStorage.getItem(columnStorageKey) || "{}") || {};
+    } catch {
+      return {};
+    }
+  };
+  const [columnOrder, setColumnOrder] = useState<string[]>(() => {
+    const ids = columns.map(getColId);
+    const saved = loadSaved().order;
+    if (!saved) return ids;
+    const known = saved.filter((id) => ids.includes(id));
+    return [...known, ...ids.filter((id) => !known.includes(id))];
+  });
   const [visibleColumns, setVisibleColumns] = useState<Record<string, boolean>>(() => {
+    const saved = loadSaved().visible || {};
     const init: Record<string, boolean> = {};
     columns.forEach((col) => {
-      init[getColId(col)] = col.defaultVisible !== false;
+      const id = getColId(col);
+      init[id] = saved[id] !== undefined ? saved[id] : col.defaultVisible !== false;
     });
     return init;
   });
 
-  // Sync if columns array changes
+  // Persist (RCM addition)
   useEffect(() => {
-    setColumnOrder(columns.map(getColId));
+    if (!columnStorageKey) return;
+    try {
+      localStorage.setItem(columnStorageKey, JSON.stringify({ order: columnOrder, visible: visibleColumns }));
+    } catch {
+      /* ignore */
+    }
+  }, [columnStorageKey, columnOrder, visibleColumns]);
+
+  // Sync if columns array changes (keeps the user's order and visibility)
+  useEffect(() => {
+    setColumnOrder((prev) => {
+      const ids = columns.map(getColId);
+      const known = prev.filter((id) => ids.includes(id));
+      return [...known, ...ids.filter((id) => !known.includes(id))];
+    });
     setVisibleColumns((prev) => {
       const next = { ...prev };
       columns.forEach((c) => {
@@ -117,6 +167,7 @@ export function TableComponent<T>({
     });
   }, [columns]);
 
+  const [subOpen, setSubOpen] = useState<number | null>(null);
   const [showColumnMenu, setShowColumnMenu] = useState(false);
   const [openActionRowId, setOpenActionRowId] = useState<string | number | null>(null);
   const [actionMenuState, setActionMenuState] = useState<{
@@ -642,9 +693,23 @@ export function TableComponent<T>({
                       maxWidth: col.maxWidth,
                     }}
                   >
-                    <div className={`w-full flex items-center ${justifyClass}`}>
-                      {col.header}
-                    </div>
+                    {col.sortable && onSortChange ? (
+                      <button
+                        type="button"
+                        onClick={() => onSortChange(getColId(col))}
+                        className={`w-full flex items-center gap-1 uppercase tracking-wider cursor-pointer hover:text-white/80 ${justifyClass}`}
+                        title="Click to sort"
+                        aria-label={`Sort by ${typeof col.header === "string" ? col.header : getColId(col)}`}
+                      >
+                        {col.header}
+                        {sort?.id === getColId(col) &&
+                          (sort.dir === "asc" ? <ChevronUp className="w-3 h-3 shrink-0" /> : <ChevronDown className="w-3 h-3 shrink-0" />)}
+                      </button>
+                    ) : (
+                      <div className={`w-full flex items-center ${justifyClass}`}>
+                        {col.header}
+                      </div>
+                    )}
                   </th>
                 );
               })}
@@ -734,6 +799,7 @@ export function TableComponent<T>({
                                   if (top + estHeight > window.innerHeight - 10) {
                                     top = Math.max(10, rect.top - estHeight - 4);
                                   }
+                                  setSubOpen(null);
                                   setActionMenuState({
                                     rowId,
                                     row,
@@ -914,11 +980,50 @@ export function TableComponent<T>({
               typeof action.disabled === "function"
                 ? action.disabled(actionMenuState.row)
                 : action.disabled;
+            const reason = typeof action.disabledReason === "function" ? action.disabledReason(actionMenuState.row) : action.disabledReason;
+            const subs = typeof action.children === "function" ? action.children(actionMenuState.row) : action.children;
+            if (subs && !isDisabled) {
+              const open = subOpen === actIdx;
+              return (
+                <div key={actIdx}>
+                  <button
+                    type="button"
+                    onClick={() => setSubOpen(open ? null : actIdx)}
+                    className="w-full flex items-center justify-start text-left gap-2.5 px-3 py-2 text-xs transition-colors cursor-pointer text-gray-700 hover:bg-gray-100 font-medium"
+                  >
+                    {action.icon && <span className="shrink-0 flex items-center justify-center text-gray-500">{action.icon}</span>}
+                    <span className="text-left whitespace-nowrap truncate flex-1 block font-medium">{action.label}</span>
+                    <ChevronRight className={`w-3 h-3 text-gray-400 transition-transform ${open ? "rotate-90" : ""}`} />
+                  </button>
+                  {open && (
+                    <div className="max-h-56 overflow-y-auto border-y border-gray-100 bg-gray-50/70 py-1">
+                      {subs.map((sub, si) => (
+                        <button
+                          key={si}
+                          type="button"
+                          disabled={sub.disabled}
+                          title={sub.hint}
+                          onClick={() => {
+                            setActionMenuState(null);
+                            setOpenActionRowId(null);
+                            sub.onClick();
+                          }}
+                          className={`w-full text-left pl-9 pr-3 py-1.5 text-xs transition-colors ${sub.disabled ? "opacity-40 cursor-not-allowed text-gray-400" : "text-gray-700 hover:bg-gray-100 cursor-pointer"}`}
+                        >
+                          {sub.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            }
             return (
               <button
                 key={actIdx}
                 type="button"
                 disabled={isDisabled}
+                title={isDisabled ? reason : undefined}
                 onClick={() => {
                   const r = actionMenuState.row;
                   setActionMenuState(null);

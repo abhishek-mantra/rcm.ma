@@ -7,8 +7,11 @@ import { canEditClinics } from "../data/permissions";
 import { useCases } from "../data/store";
 import { CLINICS, payerById } from "../data/refdata";
 import { CLINIC_PROFILES } from "../data/playbooks";
+import type { ClaimCase } from "../data/types";
 import { fmtMoney } from "../lib/format";
 import { useLocalState } from "../components/ui";
+import { LinkedClaims } from "../components/shell/LinkedClaims";
+import { visibleCases } from "../components/shell/access";
 import {
   Badge, DrawerCancelButton, DrawerSaveButton, DrawerShell, FIELD_LABEL, INPUT_BOX, INPUT_TEXT, MetricCapsuleRow, PageHeader, PageTopBar, SectionCard, TableComponent, toast,
   type TableColumn,
@@ -128,6 +131,7 @@ export default function Clinics() {
             row={selected}
             value={get(selected.id)}
             readOnly={!canEditClinics(persona)}
+            linked={visibleCases(all, persona).filter((c) => c.clinicId === selected.id)}
             onClose={() => setOpenId(null)}
             onSave={(patch, msg) => {
               update(selected.id, patch);
@@ -140,7 +144,7 @@ export default function Clinics() {
   );
 }
 
-function ClinicDrawer({ row, value, readOnly, onClose, onSave }: { row: Row; value: Override; readOnly: boolean; onClose: () => void; onSave: (patch: Partial<Override>, msg: string) => void }) {
+function ClinicDrawer({ row, value, readOnly, linked, onClose, onSave }: { row: Row; value: Override; readOnly: boolean; linked: ClaimCase[]; onClose: () => void; onSave: (patch: Partial<Override>, msg: string) => void }) {
   const profile = CLINIC_PROFILES[row.id];
   const [fee, setFee] = useState(value.feeModel);
   const [contact, setContact] = useState(value.contact);
@@ -186,6 +190,8 @@ function ClinicDrawer({ row, value, readOnly, onClose, onSave }: { row: Row; val
           ))}
         </div>
       </SectionCard>
+
+      <LinkedClaims cases={linked} viewAll={`/claims?clinic=${row.id}`} onNavigate={onClose} />
 
       <SectionCard title="Onboarding checklist" actions={<span className="text-[11px] text-slate-400">{done}/{steps.length} done</span>}>
         <ul className="space-y-1.5">

@@ -1,130 +1,130 @@
-import { useEffect, useState } from "react";
-import {
-  AddSectionButton,
-  Badge,
-  Button,
-  FieldGrid,
-  FormField,
-  FIELD_LABEL,
-  INPUT_BOX,
-  INPUT_TEXT,
-  Modal,
-  SectionCard,
-  type FieldDef,
-} from "../../kit";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { EyeOff, GripVertical } from "lucide-react";
+import { AddSectionButton, Badge, FIELD_LABEL, SectionCard } from "../../kit";
 import type { Persona } from "../../data/refdata";
-import { STAFF, WORKERS, clinicById, payerById, staffById } from "../../data/refdata";
+import { STAFF, WORKERS, clinicById, payerById } from "../../data/refdata";
 import type { ClaimCase } from "../../data/types";
-import { BALL_LABEL, STAGE_LABEL } from "../../data/queues";
+import { BALL_LABEL } from "../../data/queues";
 import { PLAYBOOKS } from "../../data/playbooks";
-import { canEditFields } from "../../data/permissions";
-import { FIELD_TYPES, addField, addSection, setCustomValue, useCustomValues, useSchema, type CustomField, type FieldType } from "../../data/customFields";
-import { assignCases, updateCase } from "../../data/store";
+import { canAssign, canEditFields, isViewOnly } from "../../data/permissions";
+import { assignCases, setFieldValues } from "../../data/store";
+import { getFieldValue, getMissingRequired } from "../../data/claimFields";
+import { stageLabel, usePipeline } from "../../data/pipeline";
+import {
+  addFieldToSection, deleteSection, isFieldVisibleToRole, reorderSectionFields, reorderSections, updateSection,
+  useFields, useLayoutPrefs, useSections, type FieldDef,
+} from "../../data/registry";
 import { currencyOf } from "../../lib/format";
 import { toast } from "../ui";
+import AddFieldDrawer from "./AddFieldDrawer";
+import AddSectionModal from "./AddSectionModal";
+import SectionCardDrag, { AutoField, type Dnd } from "./SectionCardDrag";
+import SelectFieldsModal from "./SelectFieldsModal";
 
 interface Props {
   c: ClaimCase;
   persona: Persona;
-  /** Lead or the assignee: may edit policy no., service, amount and custom fields. */
+  /** Lead or the assignee: may edit field values. */
   canEditCase: boolean;
   lead: boolean;
-  /** Tells the drawer that a modal is open on top of it (so Esc only closes the modal). */
+  /** Reports whether a modal/drawer is open on top of the claim drawer. */
   onOverlay?: (open: boolean) => void;
+  cols?: number;
 }
 
-/** Built-in fields edited from the drawer are stored as overlays next to the custom values (key bi_<id>). */
-export const OVERLAY = (id: string) => `bi_${id}`;
+/** Bindings whose value is owned by the claim itself (editing them here would diverge from the header and the table). */
+const LOCKED_BINDINGS = new Set(["patient", "payerId", "clinicId", "doctor", "claimType", "raisedAt", "preauth.approved", "submission.channel"]);
 
-const dateInput = (t: number) => new Date(t).toISOString().slice(0, 10);
-
-/** Details tab: MA-style sections from useSchema(), 2-column fields, + Add Field / + Add Section for the team lead. */
-export default function DetailsTab({ c, persona, canEditCase, lead, onOverlay }: Props) {
-  const schema = useSchema();
-  const values = useCustomValues(c.id);
-  const [fieldFor, setFieldFor] = useState<string | null>(null);
+/** Overview: registry-driven, draggable sections with inline autosave. */
+export default function DetailsTab({ c, persona, canEditCase, lead, onOverlay, cols = 2 }: Props) {
+  const sections = useSections();
+  const fields = useFields();
+  const stages = usePipeline();
+  const layout = useLayoutPrefs(persona.userId);
+  const dnd = useRef<Dnd>({ section: null, field: null });
+  const [selectFor, setSelectFor] = useState<string | null>(null);
+  const [createFor, setCreateFor] = useState<string | null | undefined>(undefined); // undefined = closed
   const [sectionOpen, setSectionOpen] = useState(false);
-  const editFields = canEditFields(persona);
-  const overlayOpen = fieldFor !== null || sectionOpen;
+  const canEdit = canEditCase && !isViewOnly(persona);
+  const canLayout = canEditFields(persona) && !isViewOnly(persona);
+  const overlay = selectFor !== null || createFor !== undefined || sectionOpen;
   useEffect(() => {
-    onOverlay?.(overlayOpen);
+    onOverlay?.(overlay);
     return () => onOverlay?.(false);
-  }, [overlayOpen, onOverlay]);
+  }, [overlay, onOverlay]);
 
   const cur = currencyOf(c);
   const payer = payerById(c.payerId);
-  const clinic = clinicById(c.clinicId);
-  const ov = (id: string, base: unknown) => (values[OVERLAY(id)] !== undefined && values[OVERLAY(id)] !== "" ? values[OVERLAY(id)] : base);
-  const setOv = (id: string) => (v: unknown) => setCustomValue(c.id, OVERLAY(id), v);
+  const byKey = useMemo(() => new Map(fields.map((f) => [f.key, f])), [fields]);
+
+  // Required for the current or the next stage glows amber.
+  const needed = useMemo(() => {
+    const i = stages.findIndex((s) => s.id === c.stage);
+    const next = i >= 0 ? stages[i + 1]?.id : undefined;
+    const keys = new Set(getMissingRequired(c, c.stage).map((m) => m.key));
+    if (next) getMissingRequired(c, next).forEach((m) => keys.add(m.key));
+    return keys;
+  }, [c, stages]);
 
   const ownerOptions = STAFF.filter((s) => WORKERS.some((w) => w.id === s.id) || s.id === c.assignedTo).map((s) => ({ label: s.name, value: s.id }));
 
-  /** Real case data for built-in fields. `edit` is set only where the viewer may change it. */
-  const builtin = (id: string): { def?: Partial<FieldDef>; value: unknown; onChange?: (v: any) => void } | null => {
-    switch (id) {
-      case "patient": return { value: c.patient };
-      case "policyNo": return { value: c.policyNo, onChange: canEditCase ? (v: unknown) => updateCase(c.id, { policyNo: String(v ?? "") }) : undefined, def: { helper: canEditCase ? undefined : "Editable by the team lead or the assignee" } };
-      case "payer": return { value: `${payer.name} (${payer.kind})` };
-      case "clinic": return { value: clinic.name };
-      case "doctor": return { value: c.doctor };
-      case "service": return { value: c.service, onChange: canEditCase ? (v: unknown) => updateCase(c.id, { service: String(v ?? "") }) : undefined, def: { span: 2 } };
-      case "amount": return { value: c.amount, onChange: canEditCase ? (v: unknown) => updateCase(c.id, { amount: Number(v) || 0 }) : undefined, def: { currency: cur } };
-      case "claimType": return { value: clinic.country === "India" ? c.claimType ?? "Cashless" : c.secondary ? "US, secondary claim" : "US, primary claim" };
-      case "raisedAt": return { value: dateInput(c.raisedAt) };
-      case "assignedTo":
-        return {
-          value: c.assignedTo ?? "",
-          def: { type: "select", options: ownerOptions, placeholder: "Unassigned", helper: lead ? undefined : "Only the team lead assigns cases" },
-          onChange: lead
-            ? (v: string) => {
-                assignCases([c.id], v || null);
-                const who = staffById(v || null)?.name;
-                toast(who ? `Assigned to ${who}` : "Case unassigned");
-              }
-            : undefined,
-        };
-      case "preauthRef": return { value: c.preauth?.ref ?? "", def: { helper: "Set when you request pre-auth" } };
-      case "preauthApproved": return { value: c.preauth?.approved ?? "", def: { currency: cur } };
-      case "submissionChannel": return { value: c.submission?.channel ?? "", def: { helper: "Set when you mark submitted" } };
-      case "submissionRef": return { value: c.submission?.ref ?? "" };
-      default: return null;
+  const commit = (key: string, v: unknown) => {
+    if (key === "assignedTo") {
+      assignCases([c.id], v ? String(v) : null);
+      return;
     }
+    setFieldValues(c.id, { [key]: v });
   };
 
-  const renderField = (f: CustomField) => {
-    if (f.builtin) {
-      const b = builtin(f.id);
-      if (b) {
-        const def: FieldDef = { id: f.id, label: f.label, type: f.type as FieldType, readOnly: !b.onChange, ...b.def };
-        return <FormField key={f.id} field={def} value={b.value} onChange={b.onChange ?? (() => {})} disabled={!b.onChange} />;
-      }
+  const fieldEditable = (f: FieldDef) => {
+    if (!canEdit || f.readOnly) return false;
+    if (f.systemBinding === "assignedTo") return lead || canAssign(persona);
+    return !(f.systemBinding && LOCKED_BINDINGS.has(f.systemBinding));
+  };
+
+  const moveField = (toSection: string, beforeKey: string | null) => {
+    const d = dnd.current.field;
+    if (!d) return;
+    const to = sections.find((s) => s.id === toSection);
+    if (!to) return;
+    if (d.from === toSection) {
+      const keys = to.fieldKeys.filter((k) => k !== d.key);
+      const idx = beforeKey ? keys.indexOf(beforeKey) : keys.length;
+      keys.splice(idx < 0 ? keys.length : idx, 0, d.key);
+      reorderSectionFields(toSection, keys);
+    } else {
+      const idx = beforeKey ? to.fieldKeys.indexOf(beforeKey) : undefined;
+      addFieldToSection(toSection, d.key, idx === undefined || idx < 0 ? undefined : idx);
     }
-    const def: FieldDef = { id: f.id, label: f.label, type: f.type, options: f.options, required: f.required, currency: cur, span: f.type === "textarea" ? 2 : 1 };
-    return <FormField key={f.id} field={def} value={values[f.id]} onChange={(v) => setCustomValue(c.id, f.id, v)} disabled={!canEditCase} />;
+    toast("Field reordered");
+  };
+
+  const reorder = (draggedId: string, beforeId: string) => {
+    const ids = sections.map((s) => s.id).filter((i) => i !== draggedId);
+    ids.splice(Math.max(0, ids.indexOf(beforeId)), 0, draggedId);
+    reorderSections(ids);
+    toast("Sections reordered");
   };
 
   const payerNote = PLAYBOOKS[c.payerId];
+  const selectedSection = sections.find((s) => s.id === (selectFor ?? createFor));
 
   return (
     <>
       <SectionCard title="Where this stands">
         <div className="space-y-3 text-xs text-slate-700">
           <p>
-            <span className="font-bold text-[#1E293B]">{STAGE_LABEL[c.stage]}.</span> The ball is with{" "}
+            <span className="font-bold text-[#1E293B]">{stageLabel(c.stage)}.</span> The ball is with{" "}
             <span className="font-bold text-[#1E293B]">{c.ball === "none" ? "no one (closed)" : BALL_LABEL[c.ball].toLowerCase()}</span>.
             {c.note ? <span className="text-slate-500"> {c.note}</span> : null}
           </p>
           {c.readiness.missing.length > 0 && (
             <div>
               <div className={FIELD_LABEL}>Still missing</div>
-              <div className="flex flex-wrap gap-1.5">
-                {c.readiness.missing.map((m) => (
-                  <Badge key={m} tone="amber">{m}</Badge>
-                ))}
-              </div>
+              <div className="flex flex-wrap gap-1.5">{c.readiness.missing.map((m) => <Badge key={m} tone="amber">{m}</Badge>)}</div>
             </div>
           )}
-          <div className="rounded-xl bg-slate-50 border border-[#E2E8F0] p-3">
+          <div className="rounded-xl border border-[#E2E8F0] bg-slate-50 p-3">
             <div className={FIELD_LABEL}>Playbook: {payer.name}</div>
             <p className="text-slate-600">
               Submit by {payer.channel.toLowerCase()}. Usual turnaround {payer.tatDays} days; chase when it passes.
@@ -135,146 +135,85 @@ export default function DetailsTab({ c, persona, canEditCase, lead, onOverlay }:
         </div>
       </SectionCard>
 
-      {schema.map((s) => {
-        const fields = s.fields.filter((f) => !f.hidden);
+      {sections.map((s) => {
+        const keys = layout.visibleKeys(s).filter((k) => {
+          const f = byKey.get(k);
+          return f && isFieldVisibleToRole(f, persona.id);
+        });
         return (
-          <SectionCard key={s.id} title={s.title} onAddField={editFields ? () => setFieldFor(s.id) : undefined}>
-            {fields.length === 0 ? (
+          <SectionCardDrag
+            key={s.id}
+            section={s}
+            collapsed={layout.isCollapsed(s)}
+            onToggle={() => layout.setCollapsed(s.id, !layout.isCollapsed(s))}
+            canLayout={canLayout}
+            dnd={dnd}
+            onReorderSections={reorder}
+            onDropField={moveField}
+            onRename={(t) => { if (updateSection(s.id, { title: t })) toast("Section renamed"); }}
+            onDelete={() => { if (window.confirm(`Delete section "${s.title}"? Its fields stay available in Select Fields.`)) { deleteSection(s.id); toast(`Section "${s.title}" deleted`); } }}
+            onAddField={() => setSelectFor(s.id)}
+            hiddenCount={s.fieldKeys.length - layout.visibleKeys(s).length}
+            onShowHidden={() => s.fieldKeys.forEach((k) => layout.isHidden(s.id, k) && layout.setFieldHidden(s.id, k, false))}
+          >
+            {keys.length === 0 ? (
               <p className="text-xs text-slate-400">No fields in this section yet.</p>
             ) : (
-              <FieldGrid cols={2}>{fields.map(renderField)}</FieldGrid>
+              <div className="grid gap-x-4 gap-y-4" style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}>
+                {keys.map((k) => {
+                  const f0 = byKey.get(k)!;
+                  const f: FieldDef = needed.has(k) ? { ...f0, required: true } : f0;
+                  const isAssign = f.systemBinding === "assignedTo";
+                  return (
+                    <div
+                      key={k}
+                      className={`group relative ${f.inputType === "paragraph" || f.inputType === "file" || f.inputType === "multiselect" ? "col-span-full" : ""}`}
+                      onDragOver={(e) => { if (dnd.current.field) e.preventDefault(); }}
+                      onDrop={(e) => { if (dnd.current.field) { e.preventDefault(); e.stopPropagation(); moveField(s.id, k); dnd.current = { section: null, field: null }; } }}
+                    >
+                      <div className="absolute -top-0.5 right-0 z-10 flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100">
+                        <button type="button" title="Hide this field (only for you)" onClick={() => layout.setFieldHidden(s.id, k, true)} className="cursor-pointer text-slate-300 hover:text-slate-600"><EyeOff className="h-3 w-3" /></button>
+                        {canLayout && (
+                          <span
+                            draggable
+                            title="Drag to reorder"
+                            onDragStart={(e) => {
+                              dnd.current = { section: null, field: { key: k, from: s.id } };
+                              e.dataTransfer.effectAllowed = "move";
+                              e.dataTransfer.setData("text/plain", k);
+                              const host = (e.currentTarget as HTMLElement).closest(".group");
+                              if (host) e.dataTransfer.setDragImage(host, 0, 0);
+                            }}
+                            onDragEnd={() => (dnd.current = { section: null, field: null })}
+                            className="cursor-grab text-slate-300 hover:text-slate-600"
+                          ><GripVertical className="h-3.5 w-3.5" /></span>
+                        )}
+                      </div>
+                      <AutoField
+                        def={f}
+                        value={getFieldValue(c, k)}
+                        canEdit={fieldEditable(f)}
+                        highlight={needed.has(k)}
+                        currency={cur}
+                        userOptions={isAssign ? ownerOptions : undefined}
+                        commit={commit}
+                      />
+                    </div>
+                  );
+                })}
+              </div>
             )}
-          </SectionCard>
+          </SectionCardDrag>
         );
       })}
 
-      {editFields && <AddSectionButton onClick={() => setSectionOpen(true)} />}
+      {canLayout && <AddSectionButton onClick={() => setSectionOpen(true)} />}
 
-      <AddFieldModal sectionId={fieldFor} sectionTitle={schema.find((s) => s.id === fieldFor)?.title} onClose={() => setFieldFor(null)} />
-      <AddSectionModal isOpen={sectionOpen} onClose={() => setSectionOpen(false)} />
+      {selectFor && selectedSection && (
+        <SelectFieldsModal sectionId={selectFor} sectionTitle={selectedSection.title} onClose={() => setSelectFor(null)} onCreate={() => { setCreateFor(selectFor); setSelectFor(null); }} />
+      )}
+      {createFor !== undefined && <AddFieldDrawer sectionId={createFor ?? undefined} onClose={() => setCreateFor(undefined)} />}
+      {sectionOpen && <AddSectionModal onClose={() => setSectionOpen(false)} />}
     </>
-  );
-}
-
-/** Small kit Modal: name the field, pick its type and (for dropdowns) the options. */
-function AddFieldModal({ sectionId, sectionTitle, onClose }: { sectionId: string | null; sectionTitle?: string; onClose: () => void }) {
-  const [label, setLabel] = useState("");
-  const [type, setType] = useState<FieldType>("text");
-  const [options, setOptions] = useState("");
-  const [required, setRequired] = useState(false);
-  const hasOptions = type === "select" || type === "multiselect";
-  const opts = options.split(/[\n,]/).map((o) => o.trim()).filter(Boolean);
-  const ok = label.trim().length > 0 && (!hasOptions || opts.length > 0);
-
-  const reset = () => {
-    setLabel("");
-    setType("text");
-    setOptions("");
-    setRequired(false);
-  };
-  const close = () => {
-    reset();
-    onClose();
-  };
-  const submit = () => {
-    if (!sectionId || !ok) return;
-    addField(sectionId, { label: label.trim(), type, required, ...(hasOptions ? { options: opts } : {}) });
-    toast(`Field "${label.trim()}" added to ${sectionTitle ?? "the section"}`);
-    close();
-  };
-
-  return (
-    <Modal
-      isOpen={!!sectionId}
-      onClose={close}
-      title="Add field"
-      maxWidth="custom-field"
-      footer={
-        <>
-          <Button variant="outline" onClick={close}>Cancel</Button>
-          <Button variant="primary" disabled={!ok} onClick={submit}>Add Field</Button>
-        </>
-      }
-    >
-      <form
-        className="space-y-4"
-        onSubmit={(e) => {
-          e.preventDefault();
-          submit();
-        }}
-      >
-        <p className="text-xs text-slate-400 -mt-2">Added to {sectionTitle}. It appears on every claim.</p>
-        <div>
-          <label className={FIELD_LABEL}>Field name</label>
-          <div className={INPUT_BOX}>
-            <input autoFocus className={INPUT_TEXT} value={label} onChange={(e) => setLabel(e.target.value)} placeholder="e.g. TPA case number" />
-          </div>
-        </div>
-        <div>
-          <label className={FIELD_LABEL}>Type</label>
-          <div className={INPUT_BOX}>
-            <select className={`${INPUT_TEXT} cursor-pointer`} value={type} onChange={(e) => setType(e.target.value as FieldType)}>
-              {FIELD_TYPES.map((t) => (
-                <option key={t.value} value={t.value}>{t.label}</option>
-              ))}
-            </select>
-          </div>
-        </div>
-        {hasOptions && (
-          <div>
-            <label className={FIELD_LABEL}>Options</label>
-            <div className={`${INPUT_BOX} items-start`}>
-              <textarea rows={3} className={`${INPUT_TEXT} resize-none`} value={options} onChange={(e) => setOptions(e.target.value)} placeholder="One per line, or comma separated" />
-            </div>
-          </div>
-        )}
-        <label className="flex items-center gap-2 text-xs font-medium text-[#1E293B] cursor-pointer select-none">
-          <input type="checkbox" className="w-3.5 h-3.5 accent-[#1E293B]" checked={required} onChange={(e) => setRequired(e.target.checked)} />
-          Required
-        </label>
-        <button type="submit" hidden />
-      </form>
-    </Modal>
-  );
-}
-
-function AddSectionModal({ isOpen, onClose }: { isOpen: boolean; onClose: () => void }) {
-  const [title, setTitle] = useState("");
-  const close = () => {
-    setTitle("");
-    onClose();
-  };
-  const submit = () => {
-    if (!title.trim()) return;
-    addSection(title);
-    toast(`Section "${title.trim()}" added`);
-    close();
-  };
-  return (
-    <Modal
-      isOpen={isOpen}
-      onClose={close}
-      title="Add section"
-      maxWidth="md-plus"
-      footer={
-        <>
-          <Button variant="outline" onClick={close}>Cancel</Button>
-          <Button variant="primary" disabled={!title.trim()} onClick={submit}>Add Section</Button>
-        </>
-      }
-    >
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          submit();
-        }}
-      >
-        <label className={FIELD_LABEL}>Section name</label>
-        <div className={INPUT_BOX}>
-          <input autoFocus className={INPUT_TEXT} value={title} onChange={(e) => setTitle(e.target.value)} placeholder="e.g. Appeal details" />
-        </div>
-        <button type="submit" hidden />
-      </form>
-    </Modal>
   );
 }

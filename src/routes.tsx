@@ -11,6 +11,8 @@ import Reports from "./pages/Reports";
 import Automations from "./pages/Automations";
 import Fields from "./pages/Fields";
 import Settings from "./pages/Settings";
+import Pipeline from "./pages/Pipeline";
+import Audit from "./pages/Audit";
 import { NAV } from "./nav";
 
 /**
@@ -27,6 +29,8 @@ const BUILT: Record<string, ReactElement> = {
   "/reports": <Reports />,
   "/automations": <Automations />,
   "/fields": <Fields />,
+  "/pipeline": <Pipeline />,
+  "/audit": <Audit />,
   "/settings": <Settings />,
 };
 

@@ -36,6 +36,7 @@ export function stepOf(c: ClaimCase): number {
     case "settlement":
     case "patient_balance": return 5;
     case "closed": return 6;
+    default: return 3; // custom pipeline stage: shown with the pre-submission step
   }
 }
 export const stepIdOf = (c: ClaimCase): StepId => STEPS[stepOf(c)].id;
@@ -115,4 +116,45 @@ export const KIND_DOT: Record<string, string> = {
   team: "bg-[#1456f0]",
   payer: "bg-violet-500",
   system: "bg-slate-300",
+};
+
+/* ---------- Drawer helpers (autosave cue, relative time, pipeline ribbon) ---------- */
+
+/** Tiny pub/sub behind the "Saved ✓" cue (2 s), so any field can flash it without prop drilling. */
+const savedSubs = new Set<() => void>();
+export const flashSaved = () => savedSubs.forEach((f) => f());
+export const onSaved = (f: () => void) => {
+  savedSubs.add(f);
+  return () => {
+    savedSubs.delete(f);
+  };
+};
+
+export function relTime(at: number, now = Date.now()): string {
+  const s = Math.max(0, Math.round((now - at) / 1000));
+  if (s < 45) return "just now";
+  const m = Math.round(s / 60);
+  if (m < 60) return `${m}m ago`;
+  const h = Math.round(m / 60);
+  if (h < 24) return `${h}h ago`;
+  const d = Math.round(h / 24);
+  if (d < 7) return `${d}d ago`;
+  return fmtDay(at);
+}
+
+/** Collapsible-activity preference, persisted per browser. */
+export const ACTIVITY_KEY = "rcm_ma_activity_collapsed_v1";
+export const readActivityCollapsed = () => {
+  try {
+    return localStorage.getItem(ACTIVITY_KEY) === "1";
+  } catch {
+    return false;
+  }
+};
+export const writeActivityCollapsed = (v: boolean) => {
+  try {
+    localStorage.setItem(ACTIVITY_KEY, v ? "1" : "0");
+  } catch {
+    /* ignore */
+  }
 };

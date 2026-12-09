@@ -1,5 +1,8 @@
 import { useSyncExternalStore } from "react";
 import type { StageKey } from "./types";
+import { getActor, recordAudit } from "./audit";
+import { onDemoReset } from "./persist";
+import { stageLabel } from "./pipeline";
 
 /** Settings the team can change. SLAs drive case deadlines; templates drive "Ask clinic" messages. */
 export interface Settings {
@@ -71,13 +74,28 @@ export const useSettings = () =>
 
 export const getSettings = () => state;
 
-export const setSla = (stage: StageKey, hours: number) => commit({ ...state, slaHours: { ...state.slaHours, [stage]: Math.max(1, hours) } });
-export const setTemplate = (name: string, text: string) => commit({ ...state, templates: { ...state.templates, [name]: text } });
-export const removeTemplate = (name: string) => {
-  const { [name]: _gone, ...rest } = state.templates;
-  commit({ ...state, templates: rest });
+/** Settings saves are audited (module "Settings"). */
+export const setSla = (stage: StageKey, hours: number, actor = getActor()) => {
+  const before = state.slaHours[stage];
+  const h = Math.max(1, hours);
+  commit({ ...state, slaHours: { ...state.slaHours, [stage]: h } });
+  recordAudit({ module: "Settings", action: "updated", target: `SLA: ${stageLabel(stage)}`, summary: `SLA for "${stageLabel(stage)}" set to ${h}h`, before, after: h, actor });
 };
-export const resetSettings = () => commit(structuredClone(DEFAULT_SETTINGS));
+export const setTemplate = (name: string, text: string, actor = getActor()) => {
+  const before = state.templates[name];
+  commit({ ...state, templates: { ...state.templates, [name]: text } });
+  recordAudit({ module: "Settings", action: before === undefined ? "created" : "updated", target: `Template: ${name}`, summary: `${before === undefined ? "Added" : "Edited"} clinic-request template "${name}"`, before, after: text, actor });
+};
+export const removeTemplate = (name: string, actor = getActor()) => {
+  const { [name]: gone, ...rest } = state.templates;
+  commit({ ...state, templates: rest });
+  recordAudit({ module: "Settings", action: "deleted", target: `Template: ${name}`, summary: `Deleted clinic-request template "${name}"`, before: gone, actor });
+};
+export const resetSettings = (actor = getActor()) => {
+  commit(structuredClone(DEFAULT_SETTINGS));
+  recordAudit({ module: "Settings", action: "reset", target: "Settings", summary: "SLA targets and templates restored to defaults", actor });
+};
+onDemoReset(() => commit(structuredClone(DEFAULT_SETTINGS)));
 
 export function renderTemplate(text: string, vars: Record<string, string>): string {
   return text.replace(/\{(\w+)\}/g, (m, k: string) => vars[k] ?? m);

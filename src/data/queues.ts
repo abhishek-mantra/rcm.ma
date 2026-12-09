@@ -1,4 +1,5 @@
-import type { Ball, ClaimCase, StageKey } from "./types";
+import type { Ball, BuiltinStageKey, ClaimCase, StageKey } from "./types";
+import { getStages, stageBall, stageLabel } from "./pipeline";
 
 export interface QueueDef {
   key: string;
@@ -34,7 +35,7 @@ export const QUEUES: QueueDef[] = [
 
 export const queueOf = (c: ClaimCase, now: number) => QUEUES.find((q) => q.match(c, now)) ?? null;
 
-export const STAGE_BALL: Record<StageKey, Ball> = {
+const BASE_BALL: Record<BuiltinStageKey, Ball> = {
   new: "team",
   to_verify: "team",
   preauth: "team",
@@ -56,7 +57,7 @@ export const BALL_LABEL: Record<Ball, string> = {
   none: "Closed",
 };
 
-export const STAGE_LABEL: Record<StageKey, string> = {
+const BASE_LABEL: Record<BuiltinStageKey, string> = {
   new: "New",
   to_verify: "To verify",
   preauth: "Pre-auth",
@@ -69,3 +70,16 @@ export const STAGE_LABEL: Record<StageKey, string> = {
   patient_balance: "Patient balance",
   closed: "Closed",
 };
+
+/**
+ * Live views over the editable pipeline (pipeline.ts): STAGE_BALL[stage] and STAGE_LABEL[stage] reflect renamed
+ * stages and custom stages. Pages that read them re-render with the new names when they also call usePipeline().
+ */
+const liveView = <V,>(base: Record<string, V>, read: (id: string) => V) =>
+  new Proxy(base, {
+    get: (t, k) => (typeof k === "string" ? read(k) : (t as any)[k]),
+    ownKeys: () => getStages().map((s) => s.id as string),
+    getOwnPropertyDescriptor: (_t, k) => (typeof k === "string" && getStages().some((s) => s.id === k) ? { enumerable: true, configurable: true, value: read(k) } : undefined),
+  });
+export const STAGE_BALL = liveView(BASE_BALL as Record<string, Ball>, stageBall) as Record<StageKey, Ball>;
+export const STAGE_LABEL = liveView(BASE_LABEL as Record<string, string>, stageLabel) as Record<StageKey, string>;

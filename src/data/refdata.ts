@@ -1,4 +1,5 @@
 import type { Clinic, Payer, Staff } from "./types";
+import { getMembers, memberStaffRole, subscribeTeam } from "./teamStore";
 
 export const CLINICS: Clinic[] = [
   { id: "eye-mantra", name: "Eye Mantra", country: "India", currency: "INR" },
@@ -13,16 +14,28 @@ export const PAYERS: Payer[] = [
   { id: "uhc", name: "UnitedHealthcare", kind: "Insurer", country: "US", channel: "Portal", tatDays: 30 },
 ];
 
-export const STAFF: Staff[] = [
-  { id: "priya", name: "Priya Nair", role: "Claims executive" },
-  { id: "sana", name: "Sana Qureshi", role: "Claims executive" },
-  { id: "arjun", name: "Arjun Mehta", role: "TPA coordinator" },
-  { id: "rahul", name: "Rahul Verma", role: "Team lead" },
-  { id: "neha", name: "Neha Kapoor", role: "Account manager" },
-];
+/**
+ * Staff with one of the four legacy roles, read from the team store (teamStore.ts). The arrays are updated IN PLACE when
+ * the team changes, so existing imports keep working; call useTeam() in a component to re-render on changes.
+ * Invited members are not listed until they are Active; suspended members stay (so names on old cases still resolve).
+ * Admins and observers are not staff (see memberById in teamStore.ts).
+ */
+export const STAFF: Staff[] = [];
 
-/** People who can be assigned cases. */
-export const WORKERS = STAFF.filter((s) => s.role === "Claims executive" || s.role === "TPA coordinator");
+/** People who can be assigned cases (Active claims executives and TPA coordinators). */
+export const WORKERS: Staff[] = [];
+
+function syncStaff() {
+  const all = getMembers().flatMap((m): Staff[] => {
+    const role = memberStaffRole(m);
+    return role && m.status !== "Invited" ? [{ id: m.id, name: m.name, role }] : [];
+  });
+  STAFF.splice(0, STAFF.length, ...all);
+  const active = new Set(getMembers().filter((m) => m.status === "Active").map((m) => m.id));
+  WORKERS.splice(0, WORKERS.length, ...all.filter((s) => (s.role === "Claims executive" || s.role === "TPA coordinator") && active.has(s.id)));
+}
+syncStaff();
+subscribeTeam(syncStaff);
 
 export interface Persona {
   id: string;
@@ -36,6 +49,12 @@ export const PERSONAS: Persona[] = [
   { id: "tpa", label: "TPA coordinator", userId: "arjun" },
   { id: "lead", label: "Team lead", userId: "rahul" },
   { id: "am", label: "Account manager", userId: "neha" },
+];
+
+/** Extra personas for the role switcher: an admin and a view-only observer (not in PERSONAS so existing UI is unchanged). */
+export const EXTRA_PERSONAS: Persona[] = [
+  { id: "admin", label: "Admin", userId: "ananya" },
+  { id: "observer", label: "Auditor / Observer", userId: "vikram" },
 ];
 
 export const clinicById = (id: string) => CLINICS.find((c) => c.id === id)!;

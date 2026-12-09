@@ -9,6 +9,11 @@ import {
   SlidersHorizontal,
   Users,
   FileText,
+  GitBranch,
+  ScrollText,
+  Clock,
+  Globe,
+  Bell,
   type LucideIcon,
 } from "lucide-react";
 
@@ -60,6 +65,7 @@ export const SIDEBAR: SidebarSection[] = [
     id: "customizations",
     title: "CUSTOMIZATIONS",
     items: [
+      { id: "pipeline", label: "Claim Pipeline", icon: GitBranch, path: "/pipeline" },
       { id: "automations", label: "Automations", icon: Zap, path: "/automations" },
       { id: "fields", label: "Sections & Fields", icon: SlidersHorizontal, path: "/fields" },
     ],
@@ -68,8 +74,12 @@ export const SIDEBAR: SidebarSection[] = [
     id: "settings",
     title: "SETTINGS",
     items: [
-      { id: "team", label: "Team & SLAs", icon: Users, path: "/settings", search: "?tab=team" },
+      { id: "team", label: "Team & roles", icon: Users, path: "/settings", search: "?tab=team" },
+      { id: "sla", label: "SLAs", icon: Clock, path: "/settings", search: "?tab=sla" },
       { id: "templates", label: "Templates", icon: FileText, path: "/settings", search: "?tab=templates" },
+      { id: "regions", label: "Regions", icon: Globe, path: "/settings", search: "?tab=regions" },
+      { id: "notifications", label: "Notifications", icon: Bell, path: "/settings", search: "?tab=notifications" },
+      { id: "audit", label: "Audit log", icon: ScrollText, path: "/audit" },
     ],
   },
 ];
@@ -150,6 +160,20 @@ export const NAV: NavItem[] = [
     icon: SlidersHorizontal,
     purpose: "Customize the sections and fields shown in the claim drawer.",
     contents: ["Sections and their order", "Fields per section: type, required, options", "+ Add Field / + Add Section"],
+  },
+  {
+    path: "/pipeline",
+    label: "Claim Pipeline",
+    icon: GitBranch,
+    purpose: "Edit the stages claims move through and the fields each stage requires.",
+    contents: ["Stages: rename, recolor, reorder, add, delete", "Required fields per stage"],
+  },
+  {
+    path: "/audit",
+    label: "Audit log",
+    icon: ScrollText,
+    purpose: "Who changed what, and when.",
+    contents: ["Filter by module, action, person and date", "Export CSV"],
   },
   {
     path: "/settings",

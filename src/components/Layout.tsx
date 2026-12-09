@@ -2,16 +2,20 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Link, Navigate, Outlet, useLocation, useNavigate, useSearchParams } from "react-router";
 import clsx from "clsx";
-import { Bell, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronsUpDown, RotateCcw, Search } from "lucide-react";
+import { Check, ChevronDown, ChevronLeft, ChevronRight, ChevronsUpDown, RotateCcw } from "lucide-react";
 import { SIDEBAR } from "../nav";
 import { AppContext } from "../context";
-import { CLINICS, PERSONAS, staffById } from "../data/refdata";
+import { CLINICS } from "../data/refdata";
+import { setActor } from "../data/audit";
 import { resetDemo, useCases } from "../data/store";
 import { QUEUES } from "../data/queues";
 import { slaState } from "../lib/format";
 import { useNow } from "../lib/useNow";
 import { useLinkStatus } from "../lib/bridge";
-import { blurbFor, canSee, firstAllowed, ownsCase, seesAllQueues } from "../data/permissions";
+import { blurbFor, firstAllowed, ownsCase, seesAllQueues } from "../data/permissions";
+import GlobalSearch from "./shell/GlobalSearch";
+import { NotificationBell, NotificationPopups } from "./shell/NotificationBell";
+import { ALL_PERSONAS, canSeeRoute, personaName } from "./shell/access";
 import { Avatar, ToastHost, toast } from "./ui";
 import { TOPBAR_SLOT_ID } from "../kit/PageHeader";
 
@@ -21,7 +25,21 @@ import { TOPBAR_SLOT_ID } from "../kit/PageHeader";
  *   link pill, bell, user menu) / docked sidebar 256px expanded, 68px collapsed rail / #fafafa main.
  */
 
-const COLLAPSE_KEY = "rcm_ma_sidebar_collapsed";
+const SIDEBAR_KEY = "rcm_ma_sidebar_v1";
+interface SidebarState {
+  collapsed: boolean;
+  open: Record<string, boolean>;
+}
+/** MA defaults: only WORKSPACE is expanded until the person opens (or navigates into) another section. */
+const loadSidebar = (): SidebarState => {
+  try {
+    const raw = JSON.parse(localStorage.getItem(SIDEBAR_KEY) ?? "null") as Partial<SidebarState> | null;
+    if (raw && typeof raw === "object") return { collapsed: !!raw.collapsed, open: raw.open && typeof raw.open === "object" ? raw.open : {} };
+  } catch {
+    /* ignore */
+  }
+  return { collapsed: false, open: { workspace: true } };
+};
 
 /** Tooltip rendered into <body> so the sidebar's overflow never clips it (MA SidebarPortalTooltip). */
 function RailTip({ text, badge, children }: { text: string; badge?: ReactNode; children: ReactNode }) {
@@ -60,8 +78,9 @@ const countBadge = (n: number, danger: boolean) => (
 
 export default function Layout() {
   const [clinicId, setClinicId] = useState("all");
-  const [personaId, setPersonaId] = useState(PERSONAS[0].id);
-  const persona = PERSONAS.find((p) => p.id === personaId)!;
+  const [personaId, setPersonaId] = useState(ALL_PERSONAS[0].id);
+  const persona = ALL_PERSONAS.find((p) => p.id === personaId)!;
+  setActor(personaName(persona));
   const ctx = useMemo(() => ({ clinicId, persona }), [clinicId, persona]);
 
   const link = useLinkStatus();
@@ -71,49 +90,26 @@ export default function Layout() {
   const nav = useNavigate();
   const [params] = useSearchParams();
 
-  const [collapsed, setCollapsedState] = useState(() => {
+  const [sb, setSb] = useState<SidebarState>(loadSidebar);
+  const collapsed = sb.collapsed;
+  const openSections = sb.open;
+  const saveSb = (next: SidebarState) => {
+    setSb(next);
     try {
-      return localStorage.getItem(COLLAPSE_KEY) === "1";
-    } catch {
-      return false;
-    }
-  });
-  const setCollapsed = (v: boolean) => {
-    setCollapsedState(v);
-    try {
-      localStorage.setItem(COLLAPSE_KEY, v ? "1" : "0");
+      localStorage.setItem(SIDEBAR_KEY, JSON.stringify(next));
     } catch {
       /* ignore */
     }
   };
-  const [openSections, setOpenSections] = useState<Record<string, boolean>>(() => Object.fromEntries(SIDEBAR.map((s) => [s.id, true])));
+  const setCollapsed = (v: boolean) => saveSb({ ...sb, collapsed: v });
+  const setOpenSections = (f: (p: Record<string, boolean>) => Record<string, boolean>) => saveSb({ ...sb, open: f(sb.open) });
 
   const overdueCases = cases.filter(
     (c) => (clinicId === "all" || c.clinicId === clinicId) && (seesAllQueues(persona) || ownsCase(persona, c)) && QUEUES.some((q) => q.match(c, now)) && slaState(c.dueAt, now) === "breached",
   );
   const overdue = overdueCases.length;
-  const fromClinic = cases.filter((c) => c.ball === "team" && c.events.some((e) => e.kind === "clinic" || /clinic/i.test(e.text ?? ""))).length;
-
-  /* Global case search (Ctrl K) */
-  const [q, setQ] = useState("");
-  const [searchOpen, setSearchOpen] = useState(false);
-  const inputRef = useRef<HTMLInputElement>(null);
-  useEffect(() => {
-    const h = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
-        e.preventDefault();
-        inputRef.current?.focus();
-      }
-    };
-    window.addEventListener("keydown", h);
-    return () => window.removeEventListener("keydown", h);
-  }, []);
-  const hits = q.trim()
-    ? cases.filter((c) => `${c.patient} ${c.id} ${c.externalId ?? ""} ${c.service} ${c.policyNo} ${c.doctor}`.toLowerCase().includes(q.trim().toLowerCase())).slice(0, 6)
-    : [];
 
   /* Top-bar popovers */
-  const [bellOpen, setBellOpen] = useState(false);
   const [userOpen, setUserOpen] = useState(false);
 
   /* Clinic switcher (replaces MA's organization switcher) */
@@ -163,7 +159,7 @@ export default function Layout() {
   );
 
   /* Sidebar items, gated by role */
-  const sections = SIDEBAR.map((s) => ({ ...s, items: s.items.filter((i) => canSee(persona, i.path)) })).filter((s) => s.items.length > 0);
+  const sections = SIDEBAR.map((s) => ({ ...s, items: s.items.filter((i) => canSeeRoute(persona, i.path)) })).filter((s) => s.items.length > 0);
   const isActive = (path: string, search?: string) => {
     const onPath = path === "/" ? loc.pathname === "/" : loc.pathname === path || loc.pathname.startsWith(path + "/");
     if (!onPath) return false;
@@ -172,10 +168,16 @@ export default function Layout() {
     const have = params.get("tab") ?? "team";
     return want === have;
   };
+  /* Auto-expand the section that holds the active route. */
+  const activeSection = sections.find((s) => s.items.some((i) => isActive(i.path, i.search)))?.id;
+  useEffect(() => {
+    if (activeSection && !collapsed && !sb.open[activeSection]) saveSb({ ...sb, open: { ...sb.open, [activeSection]: true } });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeSection, loc.pathname, loc.search]);
   const badgeFor = (id: string) => (id === "claims" && overdue > 0 ? overdue : 0);
 
   const sideW = collapsed ? "w-[68px] min-w-[68px] max-w-[68px]" : "w-64 min-w-[256px] max-w-[256px]";
-  const persName = staffById(persona.userId)?.name ?? persona.label;
+  const persName = personaName(persona);
 
   return (
     <AppContext.Provider value={ctx}>
@@ -200,47 +202,7 @@ export default function Layout() {
             <div id={TOPBAR_SLOT_ID} className="flex-1 flex items-center justify-between gap-3 min-w-0" />
 
             <div className="flex items-center gap-2.5 shrink-0">
-              {/* Global case search */}
-              <div className="relative w-[210px] 2xl:w-[280px] shrink">
-                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
-                <input
-                  ref={inputRef}
-                  value={q}
-                  onChange={(e) => setQ(e.target.value)}
-                  onFocus={() => setSearchOpen(true)}
-                  onBlur={() => window.setTimeout(() => setSearchOpen(false), 150)}
-                  placeholder="Search patient, claim, policy...  Ctrl K"
-                  className="w-full h-8 bg-white border border-[#E2E8F0] rounded-lg pl-8 pr-2 text-xs text-gray-800 placeholder-gray-400 hover:border-[#CBD5E1] focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/10 transition-all"
-                  style={{ fontFamily: "Outfit, sans-serif" }}
-                />
-                {searchOpen && q.trim() && (
-                  <div className="animate-in absolute right-0 top-10 w-[320px] overflow-hidden rounded-xl border border-gray-200/90 bg-white p-1.5 shadow-2xl z-50">
-                    {hits.length === 0 ? (
-                      <div className="px-3 py-4 text-center text-xs text-slate-500">No cases match "{q}"</div>
-                    ) : (
-                      hits.map((c) => (
-                        <button
-                          key={c.id}
-                          type="button"
-                          onMouseDown={() => {
-                            setQ("");
-                            nav(`/claims/${c.id}`);
-                          }}
-                          className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left hover:bg-slate-50 cursor-pointer"
-                        >
-                          <Avatar name={c.patient} size={26} />
-                          <div className="min-w-0 flex-1">
-                            <div className="truncate text-xs font-semibold text-slate-800">{c.patient}</div>
-                            <div className="truncate text-[11px] text-slate-500">
-                              {c.id} · {c.service}
-                            </div>
-                          </div>
-                        </button>
-                      ))
-                    )}
-                  </div>
-                )}
-              </div>
+              <GlobalSearch />
 
               {/* Demo role switcher */}
               <label className="flex items-center gap-1.5" title="Demo preview only: see the app as a different team member. The signed-in person's role decides this in the real product.">
@@ -253,9 +215,9 @@ export default function Layout() {
                   aria-label="Viewing as (demo preview)"
                   className="h-8 rounded-lg border border-dashed border-[#CBD5E1] bg-white px-2 text-xs font-semibold text-slate-700 cursor-pointer focus:outline-none focus:border-blue-500"
                 >
-                  {PERSONAS.map((p) => (
+                  {ALL_PERSONAS.map((p) => (
                     <option key={p.id} value={p.id}>
-                      {staffById(p.userId)?.name} · {p.label}
+                      {personaName(p)} · {p.label}
                     </option>
                   ))}
                 </select>
@@ -271,53 +233,7 @@ export default function Layout() {
                 </span>
               )}
 
-              {/* Notifications */}
-              <div className="relative">
-                <button type="button" onClick={() => setBellOpen((v) => !v)} aria-label="Notifications" className="relative w-8 h-8 rounded-full hover:bg-gray-100 flex items-center justify-center text-gray-500 hover:text-gray-900 cursor-pointer transition-colors">
-                  <Bell className="h-4 w-4" />
-                  {overdue > 0 && <span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-red-500 ring-2 ring-white" />}
-                </button>
-                {bellOpen && (
-                  <>
-                    <div className="fixed inset-0 z-40" onClick={() => setBellOpen(false)} />
-                    <div className="animate-in absolute right-0 top-10 z-50 w-80 rounded-2xl border border-gray-200/90 bg-white p-2 shadow-2xl">
-                      <div className="px-3 py-2 text-xs font-bold uppercase tracking-wider text-[#1E293B]">Needs attention</div>
-                      {overdue === 0 && fromClinic === 0 ? (
-                        <div className="px-3 pb-4 text-xs text-slate-500">All clear. Nothing is overdue.</div>
-                      ) : (
-                        <>
-                          {overdueCases.slice(0, 5).map((c) => (
-                            <button
-                              key={c.id}
-                              type="button"
-                              onClick={() => {
-                                setBellOpen(false);
-                                nav(`/claims/${c.id}`);
-                              }}
-                              className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left hover:bg-gray-50 cursor-pointer"
-                            >
-                              <span className="h-2 w-2 rounded-full bg-red-500" />
-                              <span className="min-w-0 flex-1 truncate text-xs">
-                                {c.patient} <span className="text-slate-500">· SLA breached</span>
-                              </span>
-                            </button>
-                          ))}
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setBellOpen(false);
-                              nav("/claims");
-                            }}
-                            className="mt-1 w-full rounded-xl px-3 py-2 text-left text-xs font-semibold text-[#1456f0] hover:bg-blue-50/60 cursor-pointer"
-                          >
-                            Open claims
-                          </button>
-                        </>
-                      )}
-                    </div>
-                  </>
-                )}
-              </div>
+              <NotificationBell userId={persona.userId} />
 
               {/* User menu */}
               <div className="relative">
@@ -458,7 +374,7 @@ export default function Layout() {
               ) : (
                 <div className="flex-1 overflow-y-auto scrollbar-thin-clean p-4 space-y-4 min-h-0">
                   {sections.map((s) => {
-                    const open = openSections[s.id] !== false;
+                    const open = openSections[s.id] === true;
                     return (
                       <div key={s.id} className="space-y-1.5">
                         <button
@@ -518,9 +434,10 @@ export default function Layout() {
             </div>
           </aside>
 
-          <main className="flex-1 overflow-y-auto relative min-w-0 bg-[#fafafa]">{canSee(persona, loc.pathname) ? <Outlet /> : <Navigate to={firstAllowed(persona)} replace />}</main>
+          <main className="flex-1 overflow-y-auto relative min-w-0 bg-[#fafafa]">{canSeeRoute(persona, loc.pathname) ? <Outlet /> : <Navigate to={firstAllowed(persona)} replace />}</main>
         </div>
       </div>
+      <NotificationPopups key={persona.userId} userId={persona.userId} />
       <ToastHost />
     </AppContext.Provider>
   );
